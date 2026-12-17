@@ -1,0 +1,103 @@
+{
+  "network": "local",
+  "bittensor_rpc": "http://127.0.0.1:19944",
+  "bittensor_chain_id": 42,
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 18090,
+    "quote_window_s": 2.0,
+    "lock_window_s": 60,
+    "auth": true,
+    "online_s": 10
+  },
+  "escrow": {
+    "fee_bps": 75
+  },
+  "keeper": {
+    "head_start_s": 10
+  },
+  "timing": {
+    "step_s": 30,
+    "window_s": 30,
+    "claim_s": 60,
+    "safe_s": 30,
+    "margin_s": 180
+  },
+  "limits": {
+    "max_usd": 50000
+  },
+  "identity": {
+    "netuid": null,
+    "required": true
+  },
+  "subnets": {
+    "watch_registrations": 1,
+    "watch_lowest": 3,
+    "cache_s": 12
+  },
+  "bittensor": {
+    "finality": "finalized",
+    "price_max_age_blocks": 300
+  },
+  "price_max_age_s": 3600,
+  "prices_usd": {
+    "USDC": 1,
+    "USDT": 1,
+    "DAI": 1,
+    "ETH": 3000,
+    "BNB": 600
+  },
+  "chains": {
+    "base": {
+      "rpc": "http://127.0.0.1:18545",
+      "chain_id": 31337,
+      "native": "ETH",
+      "signed_tokens": [
+        "USDC"
+      ],
+      "tokens": {
+        "USDC": 6,
+        "USDT": 6,
+        "DAI": 18
+      },
+      "finality": 0
+    },
+    "arbitrum": {
+      "rpc": "http://127.0.0.1:18546",
+      "chain_id": 31338,
+      "native": "ETH",
+      "signed_tokens": [
+        "USDC"
+      ],
+      "tokens": {
+        "USDC": 6,
+        "USDT": 6
+      },
+      "finality": 0
+    },
+    "bsc": {
+      "rpc": "http://127.0.0.1:18547",
+      "chain_id": 31339,
+      "native": "BNB",
+      "signed_tokens": [],
+      "tokens": {
+        "USDC": 18,
+        "USDT": 18
+      },
+      "finality": 0
+    },
+    "ethereum": {
+      "rpc": "http://127.0.0.1:18548",
+      "chain_id": 31340,
+      "native": "ETH",
+      "signed_tokens": [],
+      "tokens": {
+        "USDC": 6,
+        "USDT": 6,
+        "DAI": 18
+      },
+      "finality": 0
+    }
+  },
+  "max_spread_bps": 200
+}

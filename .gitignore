@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+contracts/out/
+contracts/cache/
+# Never commit a key or your own settings
+*.key
+nodes.json
+.env

@@ -1,0 +1,17 @@
+[project]
+name = "kokoah-swap-miner"
+version = "0.1.0"
+description = "The swap miner program of Kokoah Swap, on Bittensor subnet 39."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "eth-abi==6.0.0",
+  "eth-account==0.13.7",
+  "eth-utils==6.0.0",
+  "pycryptodome==3.24.1",
+]
+
+[tool.uv]
+package = false

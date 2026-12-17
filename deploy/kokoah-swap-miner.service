@@ -1,0 +1,54 @@
+# The swap miner as a systemd service, for Ubuntu 24.04. README.md, "Run it as a service", says how to install it.
+# It runs as a user of its own that systemd makes, and can write only its state: /var/lib/kokoah-swap-miner.
+
+[Unit]
+Description=Kokoah Swap miner
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# Your margin, and any other option of `miner.py run`, go here.
+ExecStart=/opt/kokoah-swap-miner/.venv/bin/python /opt/kokoah-swap-miner/miner.py run --spread-bps 50
+
+# The encrypted EVM key, as btcli wrote it, and its password, encrypted for this machine only. systemd hands both to
+# this service alone.
+LoadCredential=evm-key:/etc/kokoah-swap-miner/evm-key
+LoadCredentialEncrypted=evm-key-password:/etc/kokoah-swap-miner/evm-key-password.cred
+
+# Optional: KOKOAH_SWAP_ALERT_URL=https://… in this file sends alerts to a Discord or Slack webhook.
+EnvironmentFile=-/etc/kokoah-swap-miner/alert.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+Restart=always
+RestartSec=30
+DynamicUser=yes
+StateDirectory=kokoah-swap-miner
+StateDirectoryMode=0700
+UMask=0077
+LimitCORE=0
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,284 @@
+{
+  "network": "mainnet",
+  "bittensor_chain_id": 964,
+  "bittensor_rpc": "http://127.0.0.1:38940",
+  "bittensor_ws": "wss://entrypoint-finney.opentensor.ai:443",
+  "chains": {
+    "base": {
+      "rpc": "https://base-rpc.publicnode.com",
+      "rpc_fallbacks": [
+        "https://base.api.pocket.network",
+        "https://mainnet.base.org"
+      ],
+      "chain_id": 8453,
+      "native": "ETH",
+      "signed_tokens": [
+        "USDC"
+      ],
+      "tokens": {
+        "USDC": 6,
+        "USDT": 6,
+        "DAI": 18
+      },
+      "token_addresses": {
+        "USDC": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "USDT": "0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2",
+        "DAI": "0x50c5725949A6F0c72E6C4a641F24049A917DB0Cb"
+      },
+      "finality": "finalized",
+      "final_poll_s": 10,
+      "agree": 2,
+      "log_chunk": 5000,
+      "price_max_age_s": 1500,
+      "feeds": {
+        "ETH": "0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70",
+        "USDC": "0x7e860098F58bBFC8648a4311b374B1D669a2bc6B",
+        "USDT": "0xf19d560eB8d2ADf07BD6D13ed03e1D11215721F9",
+        "DAI": "0x591e79239a7d679378eC8c847e5038150364C78F"
+      },
+      "feed_max_age_s": {
+        "USDC": 90000,
+        "USDT": 90000,
+        "DAI": 90000
+      },
+      "timing": {
+        "margin_s": 43200
+      }
+    },
+    "arbitrum": {
+      "rpc": "https://arb1.arbitrum.io/rpc",
+      "rpc_fallbacks": [
+        "https://arb-one.api.pocket.network",
+        "https://arbitrum-one-rpc.publicnode.com"
+      ],
+      "chain_id": 42161,
+      "native": "ETH",
+      "signed_tokens": [
+        "USDC"
+      ],
+      "tokens": {
+        "USDC": 6,
+        "USDT": 6
+      },
+      "token_addresses": {
+        "USDC": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+        "USDT": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9"
+      },
+      "finality": "finalized",
+      "final_poll_s": 10,
+      "agree": 2,
+      "log_chunk": 5000,
+      "price_max_age_s": 87000,
+      "feeds": {
+        "ETH": "0x639Fe6ab55C921f74e7fac1ee960C0B6293ba612",
+        "USDC": "0x50834F3163758fcC1Df9973b6e91f0F0F0434aD3",
+        "USDT": "0x3f3f5dF88dC9F13eac63DF89EC16ef6e7E25DdE7"
+      },
+      "feed_max_age_s": {
+        "USDC": 3600,
+        "USDT": 3600
+      },
+      "timing": {
+        "margin_s": 86400
+      }
+    },
+    "bsc": {
+      "rpc": "https://bsc-rpc.publicnode.com",
+      "rpc_fallbacks": [
+        "https://bsc.api.pocket.network",
+        "https://bsc-dataseed.bnbchain.org"
+      ],
+      "chain_id": 56,
+      "native": "BNB",
+      "signed_tokens": [],
+      "tokens": {
+        "USDC": 18,
+        "USDT": 18
+      },
+      "token_addresses": {
+        "USDC": "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d",
+        "USDT": "0x55d398326f99059fF775485246999027B3197955"
+      },
+      "finality": "finalized",
+      "agree": 2,
+      "log_chunk": 500,
+      "price_max_age_s": 900,
+      "feeds": {
+        "BNB": "0x0567F2323251f0Aab15c8dFb1967E4e8A7D42aeE",
+        "USDC": "0x51597f405303C4377E36123cBc172b13269EA163",
+        "USDT": "0xB97Ad0E74fa7d920791E90258A6E2085088b4320"
+      },
+      "feed_max_age_s": {
+        "USDC": 3600,
+        "USDT": 3600
+      },
+      "timing": {
+        "margin_s": 43200
+      }
+    },
+    "ethereum": {
+      "rpc": "https://ethereum-rpc.publicnode.com",
+      "rpc_fallbacks": [
+        "https://eth.api.pocket.network",
+        "https://rpc.mevblocker.io"
+      ],
+      "chain_id": 1,
+      "native": "ETH",
+      "min_usd": 25,
+      "signed_tokens": [
+        "USDC"
+      ],
+      "tokens": {
+        "USDC": 6,
+        "USDT": 6,
+        "DAI": 18
+      },
+      "token_addresses": {
+        "USDC": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+        "USDT": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+        "DAI": "0x6B175474E89094C44Da98b954EedeAC495271d0F"
+      },
+      "finality": "finalized",
+      "final_poll_s": 10,
+      "agree": 2,
+      "log_chunk": 2000,
+      "price_max_age_s": 3900,
+      "feeds": {
+        "ETH": "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419",
+        "USDC": "0x8fFfFfd4AfB6115b954Bd326cbe7B4BA576818f6",
+        "USDT": "0x3E7d1eAB13ad0104d2750B8863b489D65364e32D",
+        "DAI": "0xAed0c38402a5d19df6E4c03F4E2DceD6e29c1ee9"
+      },
+      "feed_max_age_s": {
+        "USDC": 90000,
+        "USDT": 90000,
+        "DAI": 7200
+      },
+      "timing": {
+        "margin_s": 43200
+      }
+    },
+    "tron": {
+      "kind": "tron",
+      "rpc": "https://tron-rpc.publicnode.com/jsonrpc",
+      "rpc_fallbacks": [
+        "https://api.trongrid.io/jsonrpc"
+      ],
+      "log_rpcs": [
+        "https://tron.api.pocket.network"
+      ],
+      "single_calls": [
+        "https://api.trongrid.io/jsonrpc"
+      ],
+      "http": [
+        "https://tron-rpc.publicnode.com",
+        "https://api.trongrid.io",
+        "https://api.tronstack.io"
+      ],
+      "chain_id": 728126428,
+      "native": "TRX",
+      "native_decimals": 6,
+      "signed_tokens": [],
+      "tokens": {
+        "USDT": 6
+      },
+      "usdt": "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+      "finality": "finalized",
+      "agree": 2,
+      "log_chunk": 1000,
+      "log_lookback": 24000,
+      "fee_limit_trx": 150,
+      "feeds": {
+        "USDT": "TH58iiFuwwvsoLxpETQmGDe2kpaNxo3NnW"
+      },
+      "feed_max_age_s": {
+        "USDT": 90000
+      },
+      "network_fee_usd": {
+        "pay_in": 4,
+        "cash_out": 15
+      },
+      "min_usd": {
+        "pay_in": 40,
+        "cash_out": 150
+      },
+      "fill_trx": {
+        "pay_in": 25,
+        "cash_out": 80
+      },
+      "lock_trx": 45,
+      "timing": {
+        "margin_s": 43200
+      }
+    }
+  },
+  "timing": {
+    "step_s": 1800,
+    "window_s": 600,
+    "claim_s": 600,
+    "safe_s": 300,
+    "margin_s": 86400
+  },
+  "limits": {
+    "max_usd": 1000
+  },
+  "escrow": {
+    "fee_bps": 75
+  },
+  "prices_usd": {
+    "USDC": 1,
+    "USDT": 1,
+    "DAI": 1
+  },
+  "price_max_age_s": 3900,
+  "bittensor": {
+    "finality": "finalized",
+    "agree": 2,
+    "rpc_fallbacks": [
+      "https://archive.chain.opentensor.ai",
+      "https://bittensor-finney.api.onfinality.io/public"
+    ],
+    "keeps_blocks": 200,
+    "price_max_age_blocks": 300,
+    "log_chunk": 500,
+    "timing": {
+      "margin_s": 86400
+    }
+  },
+  "subnets": {
+    "watch_registrations": 1,
+    "watch_lowest": 3,
+    "cache_s": 12
+  },
+  "logs": {
+    "chunk": 2000
+  },
+  "gateway": {
+    "url": "https://api.kokoah.com/swap/gateway",
+    "quote_window_s": 15.0,
+    "min_usd": 10,
+    "lock_window_s": 1800
+  },
+  "deployment": null,
+  "rpc_pacer": {
+    "listen": "127.0.0.1:38940",
+    "upstream": "https://lite.chain.opentensor.ai",
+    "per_minute": 60,
+    "spares": [
+      {
+        "upstream": "https://bittensor-finney.api.onfinality.io/public",
+        "per_minute": 60,
+        "calls_per_minute": 540,
+        "max_batch": 10
+      }
+    ]
+  },
+  "days_url": "https://api.kokoah.com/swap/days/{day}.json",
+  "identity": {
+    "netuid": 39,
+    "required": true
+  },
+  "keeper": {
+    "round_s": 6
+  }
+}
