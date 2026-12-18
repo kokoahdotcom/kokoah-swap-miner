@@ -2,7 +2,7 @@
 
 The program a swap miner runs to fill [Kokoah Swap](https://kokoah.com) trades on Bittensor subnet 39. It quotes the orders at Kokoah Swap's gateway, fills those it wins with your own funds, and settles each one with hash locks on both chains. No one else holds your coins at any point.
 
-**Swaps open on 19 December 2026 (UTC).** The contracts are not live yet: their addresses come as an [update](#update) before swaps open. You can set everything up now. Until then the program checks your set-up, says that Kokoah Swap isn't open yet, and waits.
+**Swaps open on 21 December 2026 (UTC).** The contracts are not live yet: their addresses come as an [update](#update) before swaps open. You can set everything up now. Until then the program checks your set-up, says that Kokoah Swap isn't open yet, and waits.
 
 How swap mining works, and how it is scored and paid, is in the subnet's [miner guide, section 13](https://github.com/kokoahdotcom/kokoah-subnet/blob/main/docs/miners.md#13-swap-mining). This page is about running the program, with the steps to register.
 
@@ -51,7 +51,7 @@ uv run btcli subnets burn-cost 39 --network finney
 uv run btcli evm call neuron registerLimit 39 <hotkey ss58> 10000000 --evm-key my-wallet/swap -w my-wallet --network finney
 ```
 
-- **When:** Set everything up now, but register on 19 December, before your first swap, best after 04:00 UTC. The subnet is full, and a new UID is protected for about 50 hours; registered then, it is still protected when the first swap pay arrives, at about 06:00 UTC on 21 December. If many register at once the price rises for a while: if `burn-cost` shows more than your limit, wait or raise the limit. A swap filled before you register is never paid.
+- **When:** Set everything up now, but register on 21 December, before your first swap, best after 04:00 UTC. The subnet is full, and a new UID is protected for about 50 hours; registered then, it is still protected when the first swap pay arrives, at about 06:00 UTC on 23 December. If many register at once the price rises for a while: if `burn-cost` shows more than your limit, wait or raise the limit. A swap filled before you register is never paid.
 - **The price:** the last number is the most you agree to pay, in rao: 10000000 is 0.01 TAO. On 17 December 2026 the price is 0.0005 TAO, plus about 0.01 TAO of gas.
 
 `uv run btcli subnets metagraph 39 --network finney` then lists your UID. The program can run before that: it sees the new UID within a minute and starts to quote. Until then `check` marks the UID as `to do`. Everything else is in the [miner guide](https://github.com/kokoahdotcom/kokoah-subnet/blob/main/docs/miners.md#13-swap-mining).
@@ -196,7 +196,7 @@ uv sync --locked --python /usr/bin/python3.12
 sudo systemctl restart kokoah-swap-miner
 ```
 
-**Update once the contract addresses are there,** before swaps open on 19 December 2026. The program can't quote without them.
+**Update once the contract addresses are there,** before swaps open on 21 December 2026. The program can't quote without them.
 
 ## Nodes
 
@@ -243,7 +243,7 @@ The service gets the file with one more line in its service file: `LoadCredentia
 ## The swaps it settled
 
 ```sh
-uv run miner.py trades --evm-key my-wallet/swap --day 2026-12-19 --missing > trades.json
+uv run miner.py trades --evm-key my-wallet/swap --day 2026-12-21 --missing > trades.json
 ```
 
 This reads the chains and prints the swaps your key settled on that UTC day, in the form of Kokoah Swap's daily list. With `--missing` it prints only those that the published list lacks: the file is ready for `kokoah-subnet swap add` in the miner guide. `[]` means that nothing is missing. One `swap add` takes at most 20 swaps, and a day takes at most 5 of them: split a longer list into files of 20. The command takes a few minutes; `--chain base` reads one chain only. It asks for no password, and works on any machine: `--address 0x…` takes the place of the key.
