@@ -91,6 +91,17 @@ class Run(unittest.TestCase):
             self.assertEqual((r.returncode, f"not {bps}" in r.stderr), (2, True), r.stderr)
         self.assertEqual(w.nodes["bittensor"].posts, 0)
 
+    def test_the_least_order_it_takes(self):
+        w = World()
+        self.addCleanup(w.close)
+        for bad in ("-1", "1001", "nan"):
+            r = w.call(*RUN, f"--min-order-usd={bad}", BT_WALLET_PASSWORD=PASSWORD)
+            self.assertEqual((r.returncode, "--min-order-usd is in USD, from 0 to 1,000" in r.stderr), (2, True), r.stderr)
+        w.gateway.orders = [order("small"), {**order("big"), "amount": 900 * 10**6}]
+        p = w.start(*RUN, "--min-order-usd", "500", BT_WALLET_PASSWORD=PASSWORD)
+        self.assertTrue(p.wait_for(lambda: w.gateway.quotes and "not quoting pay_in small: it is under 500 USD (--min-order-usd)" in p.output()), p.output())
+        self.assertEqual([path for path, _ in w.gateway.quotes], ["/orders/big/quote"])
+
 
 class Check(unittest.TestCase):
     def test_says_what_is_missing(self):
@@ -102,6 +113,9 @@ class Check(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertNotIn("to do", r.stdout)
         self.assertIn("3 of 3 nodes answer" if len(w.cfg["bittensor"]["rpc_fallbacks"]) == 2 else "nodes answer", r.stdout)
+        # TAO at 250 USD and 10 gwei there; next to nothing for the gas outside, and the network fees of Tron
+        self.assertIn("ok     base: the smallest orders that carry their gas now, in USD: buys of Gamma 238, alpha 140, TAO 41; sales of alpha 29, TAO 16", r.stdout)
+        self.assertIn("ok     tron: the smallest orders that carry their gas now, in USD: buys of Gamma 242, alpha 144, TAO 45; sales of alpha 44, TAO 31", r.stdout)
         self.assertEqual([n.sent for n in w.nodes.values() if n.sent], [])
         for n in w.nodes.values():
             n.wei = 0
@@ -120,16 +134,20 @@ class Nodes(unittest.TestCase):
 
     def test_only_the_nodes_can_be_changed(self):
         own = {"bittensor": {"rpc": "https://mine.example", "per_minute": 600},
-               "base": {"rpc": "https://base.example", "rpc_fallbacks": ["https://b.example"], "log_chunk": 100}}
+               "base": {"rpc": "https://base.example", "rpc_fallbacks": ["https://b.example"], "log_chunk": 100,
+                        "log_max": {"https://b.example": 50}, "no_logs": ["https://base.example"]}}
         cfg = miner.with_nodes(self.CFG, own)
         self.assertEqual((cfg["rpc_pacer"]["upstream"], cfg["rpc_pacer"]["per_minute"]), ("https://mine.example", 600))
         self.assertEqual(cfg["bittensor_rpc"], self.CFG["bittensor_rpc"])  # still through the pacer
         self.assertEqual(cfg["chains"]["base"]["rpc"], "https://base.example")
         self.assertEqual(cfg["chains"]["base"]["token_addresses"], self.CFG["chains"]["base"]["token_addresses"])
+        for k, v in (("log_max", {"https://b.example": 50}), ("no_logs", ["https://base.example"])):  # beside the public ones'
+            self.assertEqual(cfg["chains"]["base"][k], v | self.CFG["chains"]["base"][k] if k == "log_max" else self.CFG["chains"]["base"][k] + v)
         for bad in ({"deployment": {}}, {"limits": {"max_usd": 10**6}}, {"base": {"token_addresses": {}}}, {"base": {"chain_id": 1}},
                     {"base": {"rpc": "http://base.example"}}, {"base": {"rpc": 7}}, {"bittensor": {"agree": 1}}, {"base": []},
                     {"doge": {}}, {"base": {"rpc_fallbacks": "https://b.example"}}, {"base": {"rpc": ["https://b.example"]}},
-                    {"base": {"rpc_fallbacks": []}}, {"base": {"log_chunk": "5000"}}, {"base": {"log_chunk": 0}}, {"bittensor": {"per_minute": True}}):
+                    {"base": {"rpc_fallbacks": []}}, {"base": {"log_chunk": "5000"}}, {"base": {"log_chunk": 0}}, {"base": {"log_max": {"https://b.example": 0}}},
+                    {"base": {"log_max": ["https://b.example"]}}, {"base": {"log_max": {"b": 100}}}, {"base": {"no_logs": "https://b.example"}}, {"bittensor": {"per_minute": True}}):
             with self.assertRaises(miner.Problem, msg=bad):
                 miner.with_nodes(self.CFG, bad)
 

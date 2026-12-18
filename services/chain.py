@@ -12,11 +12,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 import tronaddr
 from chainids import bittensor_chain_id
-from common import CONFIG, NodeError, main_node, node_request
-from nodekeys import quiet, scrub
+from common import CONFIG, NODE_KEYS, NodeError, main_node, node_request
+from nodekeys import entry, quiet, read, scrub
 from eth_abi import decode, encode
 from eth_abi.exceptions import DecodingError
 from eth_account import Account
@@ -123,12 +124,30 @@ def logs_of(rc: dict, sig: str, data_types: list[str]) -> list[tuple]:
     return [decode(data_types, bytes.fromhex(x["data"][2:])) for x in rc["logs"] if x["topics"][0] == t]
 
 
+# Nodes that answer calls on each other's heels with 429 (a chain's `single_calls`), by host: without a key, calls to one
+# start at least CALL_GAP_S apart, whatever asks.
+CALL_GAP_S = 1.0
+SINGLY = {urlsplit(u).hostname for c in CONFIG["chains"].values() for u in c.get("single_calls", ())
+          if not (e := entry(NODE_KEYS, u)) or not read(e["file"])}
+_turns: dict[str, float] = {}
+_turn = threading.Lock()
+
+
+def _wait_turn(url: str) -> None:
+    host = urlsplit(url).hostname
+    if host in SINGLY:
+        with _turn:
+            at = _turns[host] = max(time.monotonic(), _turns.get(host, 0.0) + CALL_GAP_S)
+        time.sleep(max(0.0, at - time.monotonic()))
+
+
 def post_json(url: str, body, tries: int = 8, timeout: float = 30):
     """POST a JSON-RPC body and read the answer. A public node answers 429 (or 500, 502-504) when it
     is busy or a client asks too often: wait, as long as it says if it says, and try again. Resending
     is safe: reads change nothing, and a signed transaction sent twice is the same one ("known")."""
     data = json.dumps(body).encode()
     for i in range(tries):
+        _wait_turn(url)
         try:
             with quiet(), urllib.request.urlopen(node_request(url, data), timeout=timeout) as r:
                 return json.loads(scrub(r.read()))
@@ -241,6 +260,7 @@ def node_trouble(body, out) -> str | None:
 
 
 QUICK = {"tries": 1, "timeout": 6}  # a peer endpoint inside `agreed`: no backoff, a short wait
+SPARED = {"tries": 3, "timeout": 10}  # an endpoint with others behind it: one that hangs holds a read up for half a minute, once
 
 
 def decoded(sig: str, out: tuple | list, result: str):
@@ -314,12 +334,14 @@ class Evm:
     are signed with it; an endpoint that serves another chain is never used. With `fallbacks`, other
     public endpoints of the same chain: when the one in use stops answering, or answers that it is
     rate-limiting, the next one takes over. With `past`, archive nodes of the chain: a read at a past
-    block the endpoint no longer keeps is asked of them (never a read of now)."""
+    block the endpoint no longer keeps is asked of them (never a read of now). `log_max`: the most blocks of logs an
+    endpoint takes in one request, by its address (0: it gives none); it is never asked for more."""
 
     RECEIPT_WAIT_S = 120  # send() waits this long for a receipt
 
     def __init__(self, url: str, base_fee_only: bool = False, fallbacks: list[str] | tuple = (),
-                 chain_id: int | None = None, quick: bool = False, past: list[str] | tuple = ()):
+                 chain_id: int | None = None, quick: bool = False, past: list[str] | tuple = (), log_max: dict | None = None):
+        self.log_max = log_max or {}
         self.quick = quick  # one try and a short timeout per request: for one round of `agreed`
         self.past = Evm(past[0], base_fee_only, past[1:], chain_id, quick=True) if past else None
         self.urls = [url, *fallbacks]
@@ -341,6 +363,25 @@ class Evm:
     def url(self) -> str:
         return self.urls[self.at]
 
+    def log_range(self) -> int | None:
+        """The most blocks of logs that one request may ask for here: None for any, 0 if no endpoint gives logs."""
+        most = [self.log_max.get(u) for u in self.urls]
+        return None if None in most else max(most)
+
+    def log_small(self) -> bool:
+        """Whether the endpoint in use has a limit of its own: those without one failed not long ago."""
+        return self.log_max.get(self.url) is not None
+
+    def log_least(self) -> int:
+        """The smallest limit among the endpoints that have one and give logs: a range that each of these takes. 0: none has."""
+        return min((n for u in self.urls if (n := self.log_max.get(u))), default=0)
+
+    def _takes(self, url: str, body) -> bool:
+        """Whether the endpoint takes the log ranges asked for in `body`."""
+        most = self.log_max.get(url)
+        return most is None or all(int(q["params"][0]["toBlock"], 16) - int(q["params"][0]["fromBlock"], 16) < most
+                                   for q in (body if isinstance(body, list) else [body]) if q.get("method") == "eth_getLogs")
+
     def _check(self, url: str) -> None:
         if self.chain_id is None or url in self.checked:
             return
@@ -360,13 +401,15 @@ class Evm:
         if out is not None:
             return out
         failed, start = False, self.at  # whether the endpoint in use failed: the one that answers takes over
-        for n in range(len(self.urls)):
-            at = (start + n) % len(self.urls)
-            url, last = self.urls[at], n == len(self.urls) - 1
+        able = [at for n in range(len(self.urls)) if self._takes(self.urls[at := (start + n) % len(self.urls)], body)]
+        if not able:
+            raise NodeError("no endpoint takes so many blocks of logs")
+        for n, at in enumerate(able):
+            url, last = self.urls[at], n == len(able) - 1
             try:
                 self._check(url)
                 try:
-                    out = post_json(url, body, **QUICK if self.quick else {"tries": 3 if len(self.urls) > 1 else 8})
+                    out = post_json(url, body, **QUICK if self.quick else SPARED if len(self.urls) > 1 else {})
                 except urllib.error.HTTPError as e:
                     out = _error_of(body, e)
                     if out is None:
@@ -381,7 +424,7 @@ class Evm:
                     raise NodeError(f"the node's answer can't be used ({type(e).__name__}: {str(e)[:120]})") from e
                 print(f"{time.strftime('%H:%M:%S')} [rpc] {url} failed ({type(e).__name__}: {e}); trying the next endpoint",
                       flush=True)
-                failed = failed or n == 0
+                failed = failed or at == start
                 continue
             odd = None if why or last else node_trouble(body, out)
             if odd:
@@ -575,7 +618,7 @@ class Evm:
         return rc
 
     def _one(self, i: int, url: str):
-        return Evm(url, self.base_fee_only, chain_id=self.chain_id, quick=True)
+        return Evm(url, self.base_fee_only, chain_id=self.chain_id, quick=True, log_max=self.log_max)
 
     def each(self) -> list:
         """This access, then each of the chain's other endpoints on its own, with one short try a request: for what must get
@@ -1014,8 +1057,8 @@ class Tron(Evm):
     BYTES_EXTRA = 70  # a transaction's bandwidth: its bytes, its signature and the node's own overhead
 
     def __init__(self, url: str, fallbacks: list[str] | tuple = (), chain_id: int | None = None, quick: bool = False,
-                 http: list[str] | tuple = (), fee_limit_trx: float | None = None):
-        super().__init__(url, fallbacks=fallbacks, chain_id=chain_id, quick=quick)
+                 http: list[str] | tuple = (), fee_limit_trx: float | None = None, log_max: dict | None = None):
+        super().__init__(url, fallbacks=fallbacks, chain_id=chain_id, quick=quick, log_max=log_max)
         self.http_urls = [u.rstrip("/") for u in http] or [re.sub(r"/jsonrpc/?$", "", url).rstrip("/")]
         self.http_at = 0
         self.http_checked: set[str] = set()
@@ -1024,7 +1067,8 @@ class Tron(Evm):
 
     def _one(self, i: int, url: str):
         at = i % len(self.http_urls)
-        return Tron(url, chain_id=self.chain_id, quick=True, http=self.http_urls[at:] + self.http_urls[:at], fee_limit_trx=self.fee_limit_trx)
+        return Tron(url, chain_id=self.chain_id, quick=True, http=self.http_urls[at:] + self.http_urls[:at], fee_limit_trx=self.fee_limit_trx,
+                    log_max=self.log_max)
 
     # ---------- the HTTP API ----------
 
@@ -1377,15 +1421,21 @@ class Tron(Evm):
         return self.send_contract(acct, TRANSFER, transfer_value(acct.address, to, sun), 0, on_send)
 
 
+def log_limits(c: dict) -> dict[str, int]:
+    """The most blocks of logs each of a chain's endpoints takes at once, by its address, for those that have such a limit
+    (the chain's config `c`: `log_max`); 0 for those that give none (`no_logs`)."""
+    return {**dict.fromkeys(c.get("no_logs", ()), 0), **c.get("log_max", {})}
+
+
 def _outside(c: dict, url: str | None = None, quick: bool = False):
     """The access to an outside chain of the config `c`: Tron (kind tron) or an EVM chain. With `url`,
     that one endpoint alone (a peer of `agreed`)."""
     if c.get("kind") == "tron":
         return Tron(url or c["rpc"], fallbacks=() if url else c.get("rpc_fallbacks", ()), chain_id=c.get("chain_id"),
-                    quick=quick, http=c.get("http", ()), fee_limit_trx=c.get("fee_limit_trx"))
+                    quick=quick, http=c.get("http", ()), fee_limit_trx=c.get("fee_limit_trx"), log_max=log_limits(c))
     if url:
-        return Evm(url, quick=quick)
-    return Evm(c["rpc"], fallbacks=c.get("rpc_fallbacks", ()), chain_id=c.get("chain_id"))
+        return Evm(url, quick=quick, log_max=log_limits(c))
+    return Evm(c["rpc"], fallbacks=c.get("rpc_fallbacks", ()), chain_id=c.get("chain_id"), log_max=log_limits(c))
 
 
 # The Bittensor chain's EVM. Its main public node keeps only the last 256 blocks or so (their state, receipts and logs

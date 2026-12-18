@@ -8,6 +8,13 @@
       "rpc": "https://base-rpc.publicnode.com",
       "rpc_fallbacks": [
         "https://base.api.pocket.network",
+        "https://mainnet.base.org",
+        "https://base.drpc.org"
+      ],
+      "log_max": {
+        "https://base.drpc.org": 100
+      },
+      "no_logs": [
         "https://mainnet.base.org"
       ],
       "chain_id": 8453,
@@ -49,6 +56,13 @@
       "rpc": "https://arb1.arbitrum.io/rpc",
       "rpc_fallbacks": [
         "https://arb-one.api.pocket.network",
+        "https://arbitrum-one-rpc.publicnode.com",
+        "https://arbitrum.drpc.org"
+      ],
+      "log_max": {
+        "https://arbitrum.drpc.org": 100
+      },
+      "no_logs": [
         "https://arbitrum-one-rpc.publicnode.com"
       ],
       "chain_id": 42161,
@@ -86,6 +100,13 @@
       "rpc": "https://bsc-rpc.publicnode.com",
       "rpc_fallbacks": [
         "https://bsc.api.pocket.network",
+        "https://bsc-dataseed.bnbchain.org",
+        "https://rpc-bsc.48.club"
+      ],
+      "log_max": {
+        "https://rpc-bsc.48.club": 100
+      },
+      "no_logs": [
         "https://bsc-dataseed.bnbchain.org"
       ],
       "chain_id": 56,
@@ -120,11 +141,25 @@
       "rpc": "https://ethereum-rpc.publicnode.com",
       "rpc_fallbacks": [
         "https://eth.api.pocket.network",
-        "https://rpc.mevblocker.io"
+        "https://rpc.mevblocker.io",
+        "https://eth.drpc.org"
       ],
+      "log_max": {
+        "https://eth.drpc.org": 100
+      },
       "chain_id": 1,
       "native": "ETH",
-      "min_usd": 25,
+      "min_usd": {
+        "pay_in": {
+          "gamma": 150,
+          "alpha": 100,
+          "tao": 60
+        },
+        "cash_out": {
+          "alpha": 60,
+          "tao": 60
+        }
+      },
       "signed_tokens": [
         "USDC"
       ],
@@ -172,8 +207,7 @@
       ],
       "http": [
         "https://tron-rpc.publicnode.com",
-        "https://api.trongrid.io",
-        "https://api.tronstack.io"
+        "https://api.trongrid.io"
       ],
       "chain_id": 728126428,
       "native": "TRX",
@@ -199,8 +233,15 @@
         "cash_out": 15
       },
       "min_usd": {
-        "pay_in": 40,
-        "cash_out": 150
+        "pay_in": {
+          "gamma": 100,
+          "alpha": 60,
+          "tao": 40
+        },
+        "cash_out": {
+          "alpha": 150,
+          "tao": 150
+        }
       },
       "fill_trx": {
         "pay_in": 25,
@@ -256,7 +297,17 @@
   "gateway": {
     "url": "https://api.kokoah.com/swap/gateway",
     "quote_window_s": 15.0,
-    "min_usd": 10,
+    "min_usd": {
+      "pay_in": {
+        "gamma": 100,
+        "alpha": 60,
+        "tao": 20
+      },
+      "cash_out": {
+        "alpha": 20,
+        "tao": 20
+      }
+    },
     "lock_window_s": 1800
   },
   "deployment": null,

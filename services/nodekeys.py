@@ -101,9 +101,11 @@ def without(config: dict, drop: Callable[[str], bool]) -> tuple[dict, list[str]]
     if out.get("bittensor_rpc") in gone:
         raise ValueError("bittensor_rpc can't be used without its key")
     for name, c in (out.get("chains") or {}).items():
-        for k in ("rpc_fallbacks", "log_rpcs", "http"):
+        for k in ("rpc_fallbacks", "log_rpcs", "http", "no_logs"):
             if k in c:
                 c[k] = keep(c[k])
+        if "log_max" in c:
+            c["log_max"] = {u: n for u, n in c["log_max"].items() if u not in gone}
         if c.get("rpc") in gone:
             if not c.get("rpc_fallbacks"):
                 raise ValueError(f"{name}: no endpoint left without a key")

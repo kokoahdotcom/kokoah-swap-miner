@@ -184,7 +184,7 @@ class Agreement(unittest.TestCase):
         floor = 99_500 - H.FLOOR_MARGIN
         self.assertGreaterEqual(min(c.log_from), floor)  # never below the floor
         self.assertGreaterEqual(min(a.log_from[1:]), floor)  # (the main endpoint's first read gave the floor)
-        self.assertEqual(b.log_from, [])  # a lagging endpoint does not search at all
+        self.assertGreaterEqual(min(b.log_from), floor)  # a lagging endpoint looks there too, and nowhere else
 
     def test_an_endpoint_of_another_chain_does_not_count(self):
         a, b, _ = self.nodes

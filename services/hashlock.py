@@ -172,11 +172,82 @@ def sale_net(chain: str, token: str, coin: int) -> int:
     return max(0, coin - before_fee(fee)) if fee else coin
 
 
-def min_usd(chain: str, default: float, kind: str = "pay_in") -> float:
-    """The least `kind` order on `chain` in USD: the chain's `min_usd` (a number, or one per kind of trade), where
-    a network fee would otherwise be a large share of a small trade, else the gateway's."""
-    v = (CHAIN_CONFIG.get(chain) or {}).get("min_usd", default)
-    return float(v.get(kind, default) if isinstance(v, dict) else v)
+# The smallest orders. A filler's gas is much the same for a small trade and a large one, and far more for one that mints Gamma
+# than for TAO (gascost.smallest_order): under its least, an order would get no quote. And on Tron the network fee would be a
+# large share of a small trade. A chain's `min_usd`, and the gateway's for the chains and trades that name none, is a number of
+# USD, one per kind of trade, or one per kind and by what is bought or sold:
+# {"pay_in": {"gamma": 100, "alpha": 60, "tao": 20}, "cash_out": {"alpha": 20, "tao": 20}}. Any part may be a plain number.
+# An order is taken from SMALLEST_ROOM_BPS under its smallest: 100 USDC are worth 99.98 USD when the coin's feed says 0.9998, and an
+# amount of ETH, BNB, alpha or TAO worked out from 100 USD moves before it is signed. Whoever types the smallest is never
+# refused for that. Every text, and /api/config, names the round number.
+SMALLEST_ROOM_BPS = 100
+ASSETS = {"pay_in": ("gamma", "alpha", "tao"), "cash_out": ("alpha", "tao")}
+ASSET_NAMES = {"gamma": "Gamma", "alpha": "alpha", "tao": "TAO"}
+CHAIN_NAMES = {"base": "Base", "arbitrum": "Arbitrum", "bsc": "BNB Chain", "ethereum": "Ethereum", "tron": "Tron"}
+
+
+def min_usd(chain: str, default, kind: str = "pay_in", asset: str | None = None) -> float:
+    """The smallest `kind` order of `asset` on `chain`, in USD: the chain's `min_usd`, else the gateway's (`default`), else 1.
+    With no asset, the largest of that kind: an order of so much is taken whatever it buys or sells."""
+    if asset is None:
+        return max(min_usd(chain, default, kind, a) for a in ASSETS[kind])
+    for v in ((CHAIN_CONFIG.get(chain) or {}).get("min_usd"), default):
+        for k in (kind, asset):
+            v = v.get(k) if isinstance(v, dict) else v
+        if v is not None:
+            return float(v)
+    return 1.0
+
+
+def min_usds(chain: str, default) -> dict[str, dict[str, float]]:
+    """Every smallest order on `chain`, by kind and asset."""
+    return {kind: {a: min_usd(chain, default, kind, a) for a in assets} for kind, assets in ASSETS.items()}
+
+
+def taken_from_usd6(least: float) -> int:
+    """The least worth, in millionths of a dollar, of an order that is taken where the smallest is `least` USD."""
+    return -(-round(least * 10**6) * (10_000 - SMALLEST_ROOM_BPS) // 10_000)
+
+
+def too_small(chain: str, default, kind: str, asset: str, usd6: int) -> str | None:
+    """Why an order worth `usd6` millionths of a dollar is too small for `chain`, or None."""
+    least = min_usd(chain, default, kind, asset)
+    if usd6 >= taken_from_usd6(least):
+        return None
+    return (f"the smallest {'order' if kind == 'pay_in' else 'sale'} of {ASSET_NAMES[asset]} on {CHAIN_NAMES.get(chain, chain)} is "
+            f"{least:,g} USD, and this one is {usd6 // 10_000 / 100:,.2f} USD")
+
+
+def rest_refusal(co: dict, default) -> tuple[int, str | None]:
+    """(The least alpha a buyer can take of the resting sale `co`, why the sale is too small to rest or None.) A buyer of alpha or
+    Gamma takes it with one whole order, so that is what the smallest of those pays for at the seller's limit price
+    (gateway.match_candidate). Less can't be sold to anyone there: such a sale isn't taken, and one with no more left is done.
+    Reads the coin's price."""
+    chain = co["chain"]
+    smallest = min(min_usd(chain, default, "pay_in", want) for want in ("alpha", "gamma"))
+    coin = from_usd6(co["token"], taken_from_usd6(smallest), chain)
+    coin -= coin * CONFIG["escrow"]["fee_bps"] // 10_000  # what reaches the seller
+    least = max(min_alpha(co["netuid"]), -(-coin * co["alpha"] // max(1, co["min_amount"])))
+    return least, None if co["alpha"] >= least else \
+        (f"too small to rest: at your limit price it must be worth {smallest:,g} USD on {CHAIN_NAMES.get(chain, chain)}, the smallest "
+         "order of a buyer who could take it")
+
+
+def min_usd_error(v) -> str | None:
+    """What is wrong with a config's `min_usd`, or None: a misspelt name would let smaller orders through unseen."""
+    def amount(n) -> str | None:
+        ok = not isinstance(n, bool) and isinstance(n, (int, float)) and 0 < n < 10**9
+        return None if ok else f"{n!r} is no number of USD over 0"
+    if not isinstance(v, dict):
+        return amount(v)
+    for kind, x in v.items():
+        if kind not in ASSETS:
+            return f"{kind!r} is no kind of trade ({', '.join(ASSETS)})"
+        for asset, n in x.items() if isinstance(x, dict) else [(ASSETS[kind][0], x)]:
+            odd = amount(n) if asset in ASSETS[kind] else f"{kind} has no {asset!r} ({', '.join(ASSETS[kind])})"
+            if odd:
+                return odd
+    return None
 
 
 def network_fee_fields(chain: str, token: str, kind: str) -> dict:
@@ -205,12 +276,6 @@ def energy_short(chain: str, kind: str, sun: int) -> str | None:
     if not need or sun >= need * 10**6:
         return None
     return f"it holds {sun / 1e6:,.2f} TRX, and a {kind} trade's transactions may burn up to {need:g} TRX of energy"
-
-
-def sale_quote(chain: str, token: str, coin: int, spread_bps: int) -> int:
-    """What a filler offers for a sale worth `coin` (base units, before the escrow's fee) at its spread: on a chain
-    with a network fee, the coin less that fee (sale_net), then the spread."""
-    return sale_net(chain, token, coin) * (10_000 - spread_bps) // 10_000
 
 
 def lock_trx(chain: str) -> float:
@@ -667,8 +732,12 @@ def call_errors(chain, sender: str, calls: list[tuple]) -> list[str | None]:
 
 
 # Public RPCs refuse eth_getLogs over long block ranges, so logs are read in ranges of at most
-# `log_chunk` blocks (per chain in the config), and never from before the contract's deployment.
+# `log_chunk` blocks (per chain in the config), and never from before the contract's deployment. An endpoint that takes
+# fewer has a limit of its own (the chain's `log_max`): it is asked for a longer range in pieces, only if no other answers,
+# for at most LOG_PIECES of them, LOG_GAP_S apart. A catch-up over hours is not for such a node.
 LOG_CHUNK = CONFIG.get("logs", {}).get("chunk", 2_000)
+LOG_PIECES, LOG_GAP_S = 10, 0.5
+LOG_NEAR = 100  # a log whose time is known is looked for in this many blocks first: every node that gives logs takes them
 
 
 def _chain_config(chain: str) -> dict:
@@ -708,6 +777,27 @@ def _get_logs(chain: str, address: str, topics: list, lo: int, hi: int, ev=None)
 
 
 def _ask_logs(ev, address: str, topics: list, lo: int, hi: int) -> list:
+    """The logs in blocks lo..hi from `ev`, in one request, or in pieces from an endpoint that takes no more (LOG_PIECES)."""
+    least = ev.log_least() if hasattr(ev, "log_least") else 0
+    if not least or hi - lo < least:
+        return _ask_once(ev, address, topics, lo, hi)
+    if ev.log_range() is None and not (ev.log_small() and hi - lo < least * LOG_PIECES):  # one of its endpoints takes any range
+        try:
+            return _ask_once(ev, address, topics, lo, hi)
+        except (RuntimeError, OSError, ValueError):
+            if hi - lo >= least * LOG_PIECES:
+                raise
+    if hi - lo >= least * LOG_PIECES:
+        raise NodeError(f"{hi - lo + 1} blocks of logs are too many for a node that takes {least}")
+    out = []
+    for a in range(lo, hi + 1, least):
+        if a > lo:
+            time.sleep(LOG_GAP_S)
+        out += _ask_once(ev, address, topics, a, min(hi, a + least - 1))
+    return out
+
+
+def _ask_once(ev, address: str, topics: list, lo: int, hi: int) -> list:
     q = [{"address": address, "fromBlock": hex(lo), "toBlock": hex(hi), "topics": topics}]
     for i in range(6):
         r = ev.rpc("eth_getLogs", q)
@@ -745,10 +835,13 @@ SLOT_S = 12.0  # Bittensor makes no block sooner than this after the last one (a
 PACE_BLOCKS = 150  # its pace is measured over this many blocks: its main node keeps only about 250
 
 
-def _block_before(chain: str, since: int, ev, n: int) -> tuple[int, int]:
-    """(a block of `chain` made before `since`, or close before it; the chain's newest block). One read for a moment
-    within the last n / 2 blocks (on Bittensor, the last day), a few more for an older one, whatever the chain's pace was
-    then. A block the node doesn't have is no error: the place is then worked out from the pace."""
+def _block_before(chain: str, since: int, ev, n: int, near: int | None = None) -> tuple[int, int]:
+    """(a block of `chain` made before `since`, or close before it; the chain's newest block). `near` (default `n`): about how
+    many blocks before it, at most. One read for a moment within the last near / 2 blocks (on Bittensor, the last day), a few
+    more for an older one, whatever the chain's pace was then. A block the node doesn't have is no error: the place is then
+    worked out from the pace."""
+    near = min(near or n, n)
+
     def made(k: int) -> int | None:
         try:
             b = ev.rpc_result("eth_getBlockByNumber", [hex(k), False])
@@ -775,9 +868,9 @@ def _block_before(chain: str, since: int, ev, n: int) -> tuple[int, int]:
             return low, head
     else:
         ago = max(0, now - since) / (pace or 1)  # blocks, at today's pace
-        if ago <= n / 2:
-            return max(0, head - n + 1), head
-        low = max(0, head - int(ago) - n // 2)
+        if ago <= near / 2:
+            return max(0, head - near + 1), head
+        low = max(0, head - int(ago) - near // 2)
     after, before, k = (head, now), None, low
     for i in range(24):  # narrowed from both sides: `before` is made before that moment, `after` is not
         k = max(1, k)
@@ -790,14 +883,14 @@ def _block_before(chain: str, since: int, ev, n: int) -> tuple[int, int]:
             after = (k, when)
         if not before and k == 1:
             return 0, head
-        if not before:  # the chain was faster then: further back
-            k = head - int((head - k) * 1.5) - n // 2
+        if not before:  # the chain was faster then: further back, a little first
+            k = head - int((head - k) * (1.1 if i < 2 else 1.5)) - near // 2
             continue
         wide = after[0] - before[0]
         ahead = wide * (since - before[1]) / max(after[1] - before[1], 1)
-        if wide <= n or ahead <= n and wide <= (FIND_CHUNKS - 1) * n:  # what find_log reads from there reaches `after`
+        if wide <= near or ahead <= near and wide <= (FIND_CHUNKS - 1) * n:  # what find_log reads from there reaches `after`
             break
-        k = before[0] + min(wide - 1, 2 * n if ahead <= n else wide // 2 if i % 3 == 2 else max(1, int(ahead) - n // 2))
+        k = before[0] + min(wide - 1, 2 * near if ahead <= near else wide // 2 if i % 3 == 2 else max(1, int(ahead) - near // 2))
     return before[0] if before else low, head
 
 
@@ -817,19 +910,20 @@ def block_time(chain: str, n: int) -> int:
 
 def find_log(dep: dict, chain: str, topics: list, since: int, ev=None) -> dict | None:
     """The first log of the chain's contract that matches `topics` (an event a lock has once), made at the chain's time
-    `since` or after it: searched from there on, so it takes as few reads for an old event as for a new one. None if it
-    is not there (yet): a lock's state may be seen a moment before its event, so ask again later."""
+    `since` or after it: searched from there on, so it takes as few reads for an old event as for a new one; LOG_NEAR blocks
+    first, which a small node takes too, then longer and longer ranges. None if it is not there (yet): a lock's state may be
+    seen a moment before its event, so ask again later."""
     ev = ev or evm(chain)
     n = _chain_config(chain).get("log_chunk", LOG_CHUNK)
-    lo, head = _block_before(chain, int(since), ev, n)
+    size = min(LOG_NEAR, n)
+    lo, head = _block_before(chain, int(since), ev, n, size)
     lo = max(lo, start_block(dep, chain))
-    for _ in range(FIND_CHUNKS):
-        if lo > head:
-            break
-        got = _get_logs(chain, contract(dep, chain), topics, lo, min(head, lo + n - 1), ev)
+    end = lo + FIND_CHUNKS * n
+    while lo <= min(head, end):
+        got = _get_logs(chain, contract(dep, chain), topics, lo, min(head, lo + size - 1), ev)
         if got:
             return got[0]
-        lo += n
+        lo, size = lo + size, min(n, 4 * size)
     return None
 
 
@@ -917,6 +1011,10 @@ def claimed_secrets(dep: dict, lid: bytes, chain: str = "base", from_block: int 
 
 # ---------- checks a party makes before acting ----------
 
+class NotFinal(str):
+    """Why a party does not lock: the customer's lock could not be shown to be final in time."""
+
+
 class NotYet(str):
     """An error of a party's check that may pass soon: the lock is not there (yet) on enough endpoints,
     or they do not answer alike. `settle` asks again until the step's time is up."""
@@ -964,7 +1062,7 @@ def checked_in_time(check, dep: dict, chain: str, lid: bytes, p: dict, order_fn,
         return min(by - time.time(), cap()) if cap else by - time.time()
     err = settle(check, min(p["step"], left()))
     if not err and not wait_final(dep, chain, lid, max(0.0, left())):
-        err = f"{what} is not final in time"
+        err = NotFinal(f"{what} is not final in time")
     err = err or settle(check, min(p["step"], left()))  # again once final: a reorg could change the terms
     if err:
         return err
@@ -1657,47 +1755,86 @@ def _lock_at(dep: dict, chain: str, lid: bytes, ev=None, from_block: int | None 
              since: int | None = None) -> tuple[int, str] | None:
     """The block (number, hash) that holds the lock's Locked event, as `ev` says; None if none.
     `from_block`: no search below it; `since`: the lock's locked_at, to look from there."""
-    topic = LOCKED_BT if chain == "bittensor" else LOCKED_BASE
-    lg = _log(dep, chain, [topic, hx(b32(lid))], from_block, since, ev)
+    lg = _log(dep, chain, [LOCKED_BT if chain == "bittensor" else LOCKED_BASE, hx(b32(lid))], from_block, since, ev)
     return (int(lg["blockNumber"], 16), lg.get("blockHash")) if lg else None
 
 
-FLOOR_MARGIN = 50  # blocks below the block a lock was first seen in that the agreed reads still search
+FLOOR_MARGIN = 50  # blocks below the block a lock was first seen in that are still searched
+
+
+def lock_near(dep: dict, chain: str, lid: bytes, block: int, ev=None) -> tuple[int, str] | None:
+    """_lock_at for a lock whose event was seen in `block`: looked for there and a little before (a reorg may have moved it)."""
+    got = _get_logs(chain, contract(dep, chain), [LOCKED_BT if chain == "bittensor" else LOCKED_BASE, hx(b32(lid))],
+                    max(block - FLOOR_MARGIN, start_block(dep, chain)), block, ev)
+    return (int(got[-1]["blockNumber"], 16), got[-1].get("blockHash")) if got else None
+
+
+def final_now(dep: dict, chain: str, lid: bytes, seen: dict | None = None) -> bool:
+    """Whether the lock is in a final block now, as the chain's endpoints agree (chain.agreed): the same block holds the
+    lock's event, it is final, and once it is, the event is still in it. An endpoint looks for the event in a few blocks,
+    where another one found it, and if it isn't there, from the lock's own time on as it has it: so one that takes only short
+    ranges of logs has a say too, and none can send the others to a wrong place. RuntimeError if too few of them answer
+    alike. `seen`: what the looks before found (a dict this fills); its "near" may be set to a block to look in first."""
+    seen = {} if seen is None else seen
+
+    def at(ev) -> tuple[int, str] | None:
+        got = None
+        if seen.get("near"):
+            with contextlib.suppress(RuntimeError, OSError, ValueError):  # a block another node named, which this one can't search
+                got = lock_near(dep, chain, lid, seen["near"], ev)
+        if not got:
+            where = (dep["hashpayin"], BT_LOCK) if chain == "bittensor" else (escrow(dep, chain), BASE_LOCK)
+            r = ev.call(where[0], "locks(bytes32)", (b32(lid),), where[1])
+            since = r and r[BT_LOCK_KEYS.index("locked_at") if chain == "bittensor" else 4]
+            got = _lock_at(dep, chain, lid, ev, since=since) if since else None
+        if got:
+            seen["near"] = got[0]
+        return got
+    if not seen.get("at"):
+        seen["at"] = agreed(chain, at, tries=1)
+    if not seen["at"] or not agreed(chain, lambda ev: final_block(chain, ev) >= seen["at"][0], tries=1):
+        return False
+    was, seen["at"] = seen["at"], agreed(chain, at, tries=1)  # still there, once final
+    return seen["at"] == was
 
 
 def wait_final(dep: dict, chain: str, lid: bytes, timeout: float = 60) -> bool:
-    """Waits until the lock is in a final block, so no reorg can take it away after one acts on it.
-    As the chain's endpoints agree (chain.agreed): the same block holds the lock's event, and it is
-    final there. Logs are read again only once finality reaches the block they gave. The main
-    endpoint says where to look first; the others search from just below that block only, so one that
-    is behind answers "none" at once and does not scan the chain's history."""
-    def locked_at() -> int | None:
-        return (bt_lock(dep, lid) if chain == "bittensor" else base_lock(dep, lid, chain)).get("locked_at") or None
+    """Waits until the lock is in a final block, as two endpoints show it (final_now), so no reorg can take it away after one
+    acts on it."""
+    end, seen = time.time() + timeout, {}
+    every = final_poll_s(chain, 1.0) if len(endpoints(chain)) > 1 else 0.25
+    while time.time() < end:
+        with contextlib.suppress(RuntimeError, OSError, ValueError):  # too few answer alike: not yet, ask again
+            if final_now(dep, chain, lid, seen):
+                return True
+        time.sleep(max(0.0, min(every if seen.get("at") else 1.0, end - time.time())))
+    return False
 
-    if len(endpoints(chain)) < 2:
-        def f():
-            b = lock_block(dep, chain, lid, since=locked_at())
-            return b is not None and final_block(chain) >= b
-        return bool(wait(f, timeout, 0.25))
-    seen: dict = {}
 
-    def g():
-        if "floor" not in seen:
-            first = lock_block(dep, chain, lid, since=locked_at())
-            if first is None:
-                return False
-            seen["floor"] = max(0, first - FLOOR_MARGIN)
-        floor = seen["floor"]
-        if "at" not in seen:
-            seen["at"] = agreed(chain, lambda ev: _lock_at(dep, chain, lid, ev, floor), tries=1)
-        if not agreed(chain, lambda ev: final_block(chain, ev) >= seen["at"][0], tries=1):
-            return False
-        now = agreed(chain, lambda ev: _lock_at(dep, chain, lid, ev, floor), tries=1)  # still there, once final
-        if now != seen["at"]:
-            seen["at"] = now
-            return False
-        return True
-    return bool(wait(g, timeout, 1.0))
+NO_LOCK = bytes(32)  # an id that no lock has
+
+
+def finality_trouble(dep: dict, chain: str, most_s: float) -> str | None:
+    """Why a customer's lock made on `chain` now could not be checked and shown to be final, or None. It asks what a fill asks
+    (check_base_lock or check_bt_lock, then final_now), of the same endpoints: two must give the lock's state for one block,
+    the logs of the last few final blocks, and a final block that is at most `most_s` old (the time a fill has for that)."""
+    tag = finality(chain)
+
+    def read(ev) -> bool:
+        if isinstance(tag, int):
+            top, old = ev.block_number() - tag, False
+        else:
+            b = ev.rpc_result("eth_getBlockByNumber", [tag, False])
+            top, old = int(b["number"], 16), time.time() - int(b["timestamp"], 16) > most_s
+        _get_logs(chain, contract(dep, chain), [LOCKED_BT if chain == "bittensor" else LOCKED_BASE], max(0, top - LOG_NEAR + 1), max(0, top), ev)
+        return old
+    try:
+        _ = bt_lock(dep, NO_LOCK, agree=True) if chain == "bittensor" else base_lock(dep, NO_LOCK, chain, agree=True)
+        if agreed(chain, read, tries=2, pause=1.0):
+            return f"its newest final block is over {most_s / 60:.0f} minutes old"
+    except (RuntimeError, OSError, ValueError) as e:
+        return f"two nodes can't show it ({str(e)[:200]})"
+    return None
 
 
 FEE_READS = 3  # a Tron fee read that fails is tried this often before the fee counts as on

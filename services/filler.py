@@ -48,6 +48,7 @@ import time
 import traceback
 
 import chainids
+import gascost
 import hashlock as H
 import identity
 import netguard
@@ -58,23 +59,26 @@ from keeper import DEFAULTS as KEEPER_DEFAULTS
 from keeper import Keeper, caps, settings_of
 from stock import Stock
 
-from chain import GAMMA, GasCapped, agreed, ask, is_tron, tron_b58
+from chain import GAMMA, GasCapped, agreed, ask, is_tron, quorum, tron_b58
 from swap import (ALPHA, BT, OUTSIDE, STAKING, WEI_PER_RAO, eth_call, evm_key, mapped_account, sim_mint_gamma,
                   sim_mint_gamma_with_stake, sim_sell_alpha, stake_of)
 
 FEE_BPS = CONFIG["escrow"]["fee_bps"]
-CUSHION_BPS = 50  # extra TAO or alpha locked so the promised minimum holds if the price moves
+CUSHION_BPS = gascost.RESERVE_BPS  # extra TAO or alpha locked so the promised minimum holds if the price moves
 LEAST_CUSHION_BPS = int(CONFIG.get("gateway", {}).get("gamma_cushion_bps", 15))  # the gateway's, at its check of our lock
 MIN_STAKE_RAO = 2_100_000  # the chain refuses a stake under 0.002 TAO (AmountTooLow); with room for its fee
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--name", required=True)
 ap.add_argument("--spread-bps", type=int, required=True,
-                help="on Gamma buys, against the pool after the fee: above 0 gives the buyer less than the pool, "
-                     "below 0 more; at most max_spread_bps (200: 2%%). Any price within it scores the same; "
-                     "the best quote wins the order")
+                help="on Gamma buys, what is left to you against the pool after the fee: the gas of the fill, and what a "
+                     "Gamma lock holds over the promise, come off the quote besides. Below 0 the buyer gets more than the "
+                     "pool gives; at most max_spread_bps (200: 2%%). No quote goes near the gateway's limit, 2%% under the "
+                     "pool, so there is 1.5%% for your spread and the gas together (1.4%% on Gamma), and the gas comes first. "
+                     "Any price within it scores the same; the best quote wins the order")
 ap.add_argument("--liquid-spread-bps", type=int,
                 help="on alpha and TAO buys and on sales, the same way (default: --spread-bps)")
+ap.add_argument("--min-order-usd", type=float, default=0, help="quote no order worth less (default: every one that carries its gas)")
 ap.add_argument("--no-inventory", action="store_true", help="always deliver Gamma from TAO")
 opt = ap.parse_args()
 NAME, SPREAD = opt.name, opt.spread_bps
@@ -109,8 +113,14 @@ minting: dict[int, set[str]] = collections.defaultdict(set)
 buying: dict[int, set[str]] = collections.defaultdict(set)
 pool_turns = threading.Condition()
 POOL_WAIT_S = 180
+# Why a lock on a chain could not be shown to be final now (H.finality_trouble), by chain, as watch_finality has it. No order
+# with a lock there is quoted: if it is the customer's, the fill would stop before our lock, which is a strike; if it is ours,
+# the customer would keep its secret, and our funds would be held until our lock's deadline.
+unshown: dict[str, str] = {c: "its nodes have not been looked at yet" for c in ("bittensor", *OUTSIDE)}
+stuck: dict[str, tuple[bytes, float]] = {}  # chain -> a lock there that a fill could not show to be final, and when
+SHOWN_CHECK_S, STUCK_S = 60, 7_200  # looked at so often; a lock that stays unshown counts for STUCK_S
 quoted: set[str] = set()
-unquoted: set[str] = set()  # open orders seen while it had no miner UID, each said once
+unquoted: set[str] = set()  # open orders seen while it could quote none like it, each said once
 handled: set[str] = set()
 inventory: dict[int, set[bytes]] = {}  # netuid -> hotkeys it may hold alpha on
 SECRETS_FILE = STATE_DIR / f"{NAME}-secrets.json"  # its secrets by hash, kept through a restart
@@ -278,7 +288,6 @@ def purchase(netuid: int, alpha: int, most: int, top: int) -> tuple[int, int] | 
 # about 50), and near the chain's moving price, which follows the pool's with a half-life of about 8 hours. A local chain has
 # no such past, and a test network's moving price may be far from its pool's for ever.
 PRICE_BLOCKS, MOVING_BPS, POOL_BPS = (25, 100, 225), 500, 200
-SALE_ROOM_BPS = 25  # how far a sale's quote keeps from the gateway's limit under the pool (max_spread_bps) when a price rose
 SPOT, MOVING = "getAlphaPrice(uint16)", "getMovingAlphaPrice(uint16)"
 
 
@@ -325,7 +334,7 @@ def reads_of(o: dict) -> tuple[list, list]:
     (chain.Evm.ahead): one after the other, a node that takes a request a second would not answer them all before the
     gateway's quote window ends. Its prices are not among them: two nodes must give those (numbers)."""
     netuid, chain, pay_in = o["netuid"], o["chain"], o["kind"] == "pay_in"
-    bt = [("chain_getHeader", []), ("eth_gasPrice", []), ("eth_getBalance", [key.address, "latest"])]
+    bt = [("chain_getHeader", []), ("eth_getBalance", [key.address, "latest"])]
     hotkeys = [] if not pay_in or o["want"] == "tao" else [b32(o["hotkey"])] if o["want"] == "alpha" else \
         [] if opt.no_inventory else list(inventory.get(netuid, ()))[:MOST_HOTKEYS]
     if hotkeys or not pay_in and o.get("asset") != "tao":
@@ -344,20 +353,53 @@ def reads_of(o: dict) -> tuple[list, list]:
     return bt, out
 
 
+def gas_rao(o: dict, way: str) -> int:
+    """What the gas of an order's whole fill costs, on both chains, at the prices of now (pool_numbers, coin_numbers), in rao.
+    `way`: gascost.BITTENSOR's. 0 on a test network, where coins are worth nothing and test orders are of a few USD, unless its
+    config says `gas_in_quote`."""
+    if not CONFIG.get("gas_in_quote", BT.chain_id not in chainids.BITTENSOR_LOCAL):
+        return 0
+    chain, cfg = o["chain"], CONFIG["chains"][o["chain"]]
+    rao = gascost.on_bittensor(way) * int(BT.rpc_result("eth_gasPrice", []), 16) // WEI_PER_RAO
+    gas = gascost.outside(CONFIG, chain, o["kind"], o["token"])
+    if not gas or not prices.feed_of(dep, chain, cfg["native"]) and not prices.mainnet(chain):  # a test network without the feed
+        return rao + 1
+    return rao + 1 + usdc_to_rao(H.usd6(cfg["native"], gas * int(OUTSIDE[chain].rpc_result("eth_gasPrice", []), 16), chain))
+
+
+class TooSmall(Exception):
+    """An order that can't carry the gas of its fill, so many rao."""
+
+    def __init__(self, o: dict, rao: int):
+        what = {"gamma": "Gamma", "tao": "TAO"}.get(o["want"] if o["kind"] == "pay_in" else o.get("asset"), "alpha")
+        super().__init__(f"{H.order_usd(o) / 1e6:,.2f} USD of {what} can't carry about {rao_to_usdc(rao) / 1e6:,.2f} USD of gas")
+
+
 def quote_pay_in(o: dict):
     """The quotes it could make for a pay-in, best first: (quote, what its lock would take by stock key, BT_GAS's way).
     The first it has the stock for is made."""
     netuid, want = o["netuid"], o["want"]
     spread = SPREAD if want == "gamma" else LIQUID_SPREAD
+    reserve = 10_000 + CUSHION_BPS if want == "gamma" else 10_000  # a Gamma lock holds so much more, and its buyer gets all of it
     priced = H.priced_amount(o["chain"], o["token"], o["amount"])  # less the network fee, where the chain has one
     if not priced:
         return
     paid = H.usd6(o["token"], priced, o["chain"])
-    rao = usdc_to_rao(paid * (10_000 - FEE_BPS) * (10_000 - spread) // 10_000**2)
+    worth = usdc_to_rao(paid * (10_000 - FEE_BPS) // 10_000)
+    least = gascost.least_of(worth, CONFIG["max_spread_bps"], want == "gamma")
+
+    def promised(way: str) -> int:
+        """The TAO that the buyer is promised the worth of: what is left for our lock after our spread and the gas, less the
+        reserve in it. 0 if the order can't carry its gas."""
+        return (gascost.offer(worth, gas_rao(o, way), spread, least) or 0) * 10_000 // reserve
+
+    rao = promised({"gamma": "tao_to_gamma"}.get(want, want))
     # The most a fill may spend, should the pool ask more by then: what the buyer pays in all, the escrow's fee included. So no
     # one gains by pushing the pool up for our purchase: it gets back at most what it paid. (Or a cushion over a better price.)
     most = max(usdc_to_rao(paid), rao * (10_000 + CUSHION_BPS) // 10_000 + 1_000)
     body = {"uid": UID, "payee": key.address, "locker": key.address}
+    if not rao and want != "gamma":
+        raise TooSmall(o, gas_rao(o, want))
     if want == "tao":
         yield {**body, "out": rao}, {TAO: rao}, "tao"
         return
@@ -382,19 +424,22 @@ def quote_pay_in(o: dict):
     mine = [] if opt.no_inventory else list(inventory.get(netuid, ()))
     if mine and subnets.alpha_risk(netuid, WATCH_OLD_S):  # ... from TAO it still works
         mine = []
-    alpha = alpha_worth(netuid, rao) if mine else 0
-    with BT.ahead([ask(GAMMA, "simMintGamma(uint16,uint64)", (netuid, rao)),
-                   *([ask(GAMMA, "simMintGammaWithStake(uint16,uint64)", (netuid, alpha))] if mine else [])]):
-        from_tao = sim_mint_gamma(netuid, rao)
-        from_alpha = sim_mint_gamma_with_stake(netuid, alpha) if mine else None
-    now, _, high = lately(netuid) if mine else (1, 1, 1)
+    of_alpha = promised("alpha_to_gamma") if mine else 0  # its fill takes more gas
+    if not rao and not of_alpha:
+        raise TooSmall(o, gas_rao(o, "tao_to_gamma"))
+    alpha = alpha_worth(netuid, of_alpha) if of_alpha else 0
+    with BT.ahead([*([ask(GAMMA, "simMintGamma(uint16,uint64)", (netuid, rao))] if rao else []),
+                   *([ask(GAMMA, "simMintGammaWithStake(uint16,uint64)", (netuid, alpha))] if alpha else [])]):
+        from_tao = sim_mint_gamma(netuid, rao) if rao else None
+        from_alpha = sim_mint_gamma_with_stake(netuid, alpha) if alpha else None
+    now, _, high = lately(netuid) if alpha else (1, 1, 1)
     if high * 10_000 > now * (10_000 + POOL_BPS):  # as for alpha: it goes from TAO then
         mine = []
     lock = alpha * (10_000 + CUSHION_BPS) // 10_000 + 1
-    up_to = max(lock, alpha * most // rao)  # the most its fill may lock
+    up_to = max(lock, alpha * most // max(1, of_alpha))  # the most its fill may lock
     for hk in mine if from_alpha and lock >= H.min_alpha(netuid) else ():  # under it, Gamma from TAO
         if stock.free(alpha_key(netuid, hk)) >= up_to:
-            yield {**body, "_costs": [most, up_to, dearest(most, lock, rao * RAO // alpha)], "out": from_alpha[2], "via": "alpha_to_gamma", "stake_hotkey": hx(hk), "lock_amount": lock}, \
+            yield {**body, "_costs": [most, up_to, dearest(most, lock, of_alpha * RAO // alpha)], "out": from_alpha[2], "via": "alpha_to_gamma", "stake_hotkey": hx(hk), "lock_amount": lock}, \
                 {alpha_key(netuid, hk): up_to}, "alpha_to_gamma"
     if from_tao:
         lock = rao * (10_000 + CUSHION_BPS) // 10_000 + 1
@@ -518,6 +563,7 @@ def customer_frozen(o: dict) -> str | None:
 
 
 NUMBERS_S = 8.0  # two nodes have this long to give a quote's numbers alike
+GAS_WAIT_S, GAS_OLD_S = 1.5, 600  # paid_gas
 PIN_OLD = 5  # the block whose numbers a quote takes may be so many behind the newest that a node has
 
 
@@ -535,33 +581,70 @@ def pool_numbers(o: dict) -> list[tuple]:
     """The price of TAO and the pool's numbers for a quote, as two nodes give them for one and the same block: (ask, answer) as
     the quote asks for them (Evm.given). Every honest node gives the same for a block, so they must be alike to the last
     digit. The block is the one before the newest that our node names, so that the others have it too; a node answers only if
-    that block is as recent by its own count, and has the hash we were told."""
+    that block is as recent by its own count, and has the hash we were told. The gas price is that block's base fee: what a
+    transaction of ours is charged there."""
     head = BT.rpc_result("chain_getHeader", [])
     block, at = int(head["number"], 16) - 1, head["parentHash"]
     asks = number_asks(o, block)
     then = [(m, [p[0], hex(block)] if p[1] == "latest" else p) for m, p in asks]
 
     def read(ev) -> list:
-        newest, its_hash, *said = ev.answers([("eth_blockNumber", []), ("chain_getBlockHash", [block]), ("state_getStorage", [prices.TAO_USD_KEY, at]), *then])
+        newest, its_hash, its_block, *said = ev.answers([("eth_blockNumber", []), ("chain_getBlockHash", [block]), ("eth_getBlockByNumber", [hex(block), False]),
+                                                         ("state_getStorage", [prices.TAO_USD_KEY, at]), *then])
         if not block <= int(newest, 16) <= block + PIN_OLD or its_hash != at:
             raise RuntimeError(f"block {block} is not {at} there, or not a recent one")
-        return said
+        return [hex(int(its_block["baseFeePerGas"], 16)), *said]
     return [(("eth_blockNumber", []), hex(block)),
-            *zip([("state_getStorage", [prices.TAO_USD_KEY]), *asks], agreed("bittensor", read, tries=2, pause=1.0, budget=NUMBERS_S))]
+            *zip([("eth_gasPrice", []), ("state_getStorage", [prices.TAO_USD_KEY]), *asks], agreed("bittensor", read, tries=2, pause=1.0, budget=NUMBERS_S))]
 
 
-_decimals: dict[tuple[str, str], list] = {}  # (chain, feed) -> its decimals, as two nodes gave them once: they never change
+_decimals: dict[tuple[str, str], str] = {}  # (chain, feed) -> its decimals, as two nodes gave them once: they never change
+_paid_gas: dict[str, tuple[float, int]] = {}  # chain -> (when read, what a transaction pays per gas: gascost.price_wei)
 
 
 def coin_numbers(o: dict) -> list[tuple]:
-    """The price feed of the order's coin, as two nodes of its chain give its latest round alike; as pool_numbers."""
-    chain, feed = o["chain"], prices.feed_of(dep, o["chain"], o["token"])
-    if not feed:
-        return []
-    d, r = ask(feed, "decimals()"), ask(feed, "latestRoundData()")
-    if (chain, feed) not in _decimals:
-        _decimals[(chain, feed)] = agreed(chain, lambda ev: ev.answers([d]), pause=1.0, budget=NUMBERS_S)
-    return [(d, _decimals[(chain, feed)][0]), (r, agreed(chain, lambda ev: ev.answers([r]), pause=1.0, budget=NUMBERS_S)[0])]
+    """The price feeds of the order's coin and of the coin its chain's gas is paid in, as two nodes of the chain give their latest
+    rounds alike, and the gas price there (eth_gasPrice, as all its nodes say); as pool_numbers."""
+    chain, native = o["chain"], CONFIG["chains"][o["chain"]]["native"]
+    coins = [o["token"], *([native] if not is_tron(chain) else [])]
+    gas = threading.Thread(target=lambda: is_tron(chain) or _tried(paid_gas, chain), daemon=True)  # at the same time as the feeds
+    gas.start()
+    feeds = list(dict.fromkeys(f for f in (prices.feed_of(dep, chain, c) for c in coins) if f))
+    new = [f for f in feeds if (chain, f) not in _decimals]
+    if new:
+        said = agreed(chain, lambda ev: ev.answers([ask(f, "decimals()") for f in new]), pause=1.0, budget=NUMBERS_S)
+        _decimals.update({(chain, f): d for f, d in zip(new, said)})
+    rounds = [ask(f, "latestRoundData()") for f in feeds]
+    out = [(ask(f, "decimals()"), _decimals[(chain, f)]) for f in feeds]
+    if rounds:
+        out += zip(rounds, agreed(chain, lambda ev: ev.answers(rounds), pause=1.0, budget=NUMBERS_S))
+    if not is_tron(chain):
+        gas.join(NUMBERS_S)
+        out.append((("eth_gasPrice", []), hex(paid_gas(chain))))
+    return out
+
+
+def paid_gas(chain: str) -> int:
+    """What a transaction on an outside chain pays per gas now (gascost.price_wei), asked every GAS_PRICE_S at most. A node that
+    hangs doesn't hold a quote up: after GAS_WAIT_S the last price serves, as long as it isn't older than GAS_OLD_S."""
+    at, wei = _paid_gas.get(chain, (0.0, 0))
+    age, got = time.time() - at, []
+    if 0 <= age < GAS_PRICE_S:
+        return wei
+
+    def read() -> None:
+        got.append(_tried(gascost.price_wei, OUTSIDE[chain], quorum(chain)))
+        if not isinstance(got[0], Exception):
+            _paid_gas[chain] = time.time(), got[0]
+    old_enough = 0 <= age < GAS_OLD_S
+    t = threading.Thread(target=read, daemon=True)
+    t.start()
+    t.join(GAS_WAIT_S if old_enough else NUMBERS_S)
+    if got and not isinstance(got[0], Exception):
+        return got[0]
+    if old_enough:
+        return wei
+    raise got[0] if got else RuntimeError(f"the nodes of {chain} took too long to give a gas price")
 
 
 def numbers(o: dict) -> tuple[list, list]:
@@ -600,6 +683,8 @@ def quote(o: dict) -> str | None:
 def _quote(o: dict) -> str | None:
     if H.order_usd(o) > H.MAX_USD * 10**6:
         return f"it is over {H.MAX_USD:,} USD"
+    if H.order_usd(o) < opt.min_order_usd * 10**6:
+        return f"it is under {opt.min_order_usd:,g} USD (--min-order-usd)"
     risk = subnets.order_risk(o, WATCH_OLD_S)
     if risk:
         return risk
@@ -613,21 +698,19 @@ def _quote(o: dict) -> str | None:
     if o["kind"] == "pay_in":
         options = quote_pay_in(o)
     else:
-        tao, spread = o["tao"] if o.get("asset") == "tao" else sim_sell_alpha(o["netuid"], o["alpha"]), LIQUID_SPREAD
-        if o.get("asset") != "tao":
-            now, low, _ = lately(o["netuid"])
-            over = 10_000 - low * 10_000 // now
-            if over:  # with the spread it may be too far under the pool for the gateway: then less of a spread, but no loss
-                spread = min(spread, CONFIG["max_spread_bps"] - SALE_ROOM_BPS - over)
-            if spread < min(LIQUID_SPREAD, 0):
-                return (f"its pool's price is {over / 100:.1f}% higher than it was within the hour, or than the chain's moving price "
-                        "allows: not paying that yet")
-            tao = tao * low // now
-        if H.network_fee_usd6(o["chain"], "cash_out"):  # the coin less the network fee, then the spread
-            coin = H.from_usd6(o["token"], rao_to_usdc(tao), o["chain"]) if tao else 0
-            out = H.sale_quote(o["chain"], o["token"], coin, spread)
-        else:
-            out = H.from_usd6(o["token"], rao_to_usdc(tao) * (10_000 - spread) // 10_000, o["chain"]) if tao else 0
+        sold = o.get("asset") if o.get("asset") == "tao" else "alpha"
+        tao, (now, low, _) = (o["tao"], (1, 1, 1)) if sold == "tao" else (sim_sell_alpha(o["netuid"], o["alpha"]), lately(o["netuid"]))
+        coin = lambda rao: H.from_usd6(o["token"], rao_to_usdc(rao), o["chain"])  # noqa: E731
+        # What it is worth in the coin, less the network fee where the chain has one: to the gateway at the pool's price of now,
+        # to us at the lowest it was lately
+        pool, worth = (H.sale_net(o["chain"], o["token"], coin(x)) if x else 0 for x in (tao, tao * low // now))
+        gas, least = gas_rao(o, f"sale_{sold}"), gascost.least_of(pool, CONFIG["max_spread_bps"])
+        out = gascost.offer(worth, coin(gas), LIQUID_SPREAD, least) if pool else 0
+        if out is None and gascost.offer(worth, 0, LIQUID_SPREAD, least) is None:
+            return (f"its pool's price is {100 - low * 100 / now:.1f}% higher than it was within the hour, or than the chain's moving price "
+                    "allows: not paying that yet")
+        if out is None:
+            raise TooSmall(o, gas)
         options = [({"uid": UID, "amount_out": out, "payer": key.address, "deliver_to": hx(mirror)},
                     {f"{o['chain']} {o['token']}": out}, "sale")] if out else []
     short = "the pool gives nothing for it, or too little to lock"
@@ -657,6 +740,8 @@ def quote_logged(o: dict) -> None:
     t0 = time.monotonic()
     try:
         why = quote(o)
+    except TooSmall as e:
+        why = str(e)
     except Exception as e:
         why = f"{type(e).__name__}: {e}"
         if not stock.quote(o["id"]):  # it never went out
@@ -676,6 +761,58 @@ def watch_subnets() -> None:
         except Exception as e:  # the quotes read it themselves once it is too old
             log(NAME, f"reading which subnets may be dissolved failed: {type(e).__name__}")
         time.sleep(WATCH_S)
+
+
+def not_shown(o: dict) -> str | None:
+    """Why one of the two locks of a trade for this order could not be shown to be final now, or None (unshown)."""
+    c = next((c for c in (o.get("chain"), "bittensor") if c in unshown), None)
+    return c and f"a lock on {c} could not be shown to be final: {unshown.get(c)}"
+
+
+def look_at_finality(chain: str) -> str | None:
+    """Why a lock on `chain` could not be shown to be final now, or None: by a lock that a fill could not show (`stuck`), and
+    by what any fill asks of the nodes."""
+    if chain in stuck:
+        lid, t = stuck[chain]
+        try:
+            shown = H.final_now(dep, chain, lid)
+        except (RuntimeError, OSError, ValueError):
+            shown = False
+        if not shown and time.time() - t < STUCK_S:
+            return "a lock there could not be shown to be final, and still can't"
+        stuck.pop(chain, None)
+    p = H.plan({"kind": "pay_in", "chain": next(iter(OUTSIDE))})
+    return H.finality_trouble(dep, chain, p["lock_by"] - p["step"])  # what a fill has for it (H.lock_by_time), on any chain
+
+
+def watch_finality(chain: str) -> None:
+    """Keeps `unshown` for a chain, in a thread of its own, as watch_uid does."""
+    while True:
+        try:
+            why = look_at_finality(chain)
+        except Exception as e:
+            why = f"{type(e).__name__}: {str(e)[:200]}"
+        before = unshown.get(chain)
+        if why and not (before or "").startswith(why[:20]):
+            log(NAME, f"not quoting orders with a lock on {chain}: {why}")
+        elif before and not why:
+            log(NAME, f"two nodes show locks on {chain} and their finality: quoting orders there")
+        if why:
+            unshown[chain] = why
+        elif chain not in stuck:  # not since a fill that stopped while this looked
+            unshown.pop(chain, None)
+        time.sleep(SHOWN_CHECK_S / 3 if why else SHOWN_CHECK_S)
+
+
+def not_final(o: dict, err: str, lid: bytes) -> str:
+    """`err`, why a fill stopped before its lock. If the customer's lock `lid` could not be shown to be final, no more quotes
+    for orders with a lock on that chain until that very lock can be (look_at_finality)."""
+    if isinstance(err, H.NotFinal):
+        chain = o["chain"] if o["kind"] == "pay_in" else "bittensor"
+        stuck[chain] = (lid, time.time())
+        unshown[chain] = "a lock there could not be shown to be final in time"
+        log(NAME, f"not quoting orders with a lock on {chain}: {unshown[chain]}")
+    return err
 
 
 # ---------- filling ----------
@@ -965,7 +1102,7 @@ def _fill_pay_in(o: dict) -> None:
                                 lambda w: gateway_took_lock(o["id"], w),
                                 lambda: H.final_wait_s(p, chain, H.base_lock(dep, base_id, chain))) or subnets.order_risk(o)
         if err:
-            raise RuntimeError(f"not locking for {o['id']}: {err}")
+            raise RuntimeError(f"not locking for {o['id']}: {not_final(o, err, base_id)}")
         cleared[:] = [time.time()]
 
     cleared: list[float] = []
@@ -1102,7 +1239,7 @@ def fill_cash_out(o: dict) -> None:
                             lambda w: gateway_took_lock(o["id"], w), lambda: H.final_wait_s(p, "bittensor", H.bt_lock(dep, bt_id))) \
         or subnets.order_risk(o)
     if err:
-        raise RuntimeError(f"not locking for {o['id']}: {err}")
+        raise RuntimeError(f"not locking for {o['id']}: {not_final(o, err, bt_id)}")
     not_locked_yet(o)
     customer_deadline = H.bt_lock(dep, bt_id, agree=True)["deadline"]
     # 2. Lock the coin for the seller, for longer than the seller's lock.
@@ -1267,6 +1404,8 @@ def main() -> None:
     threading.Thread(target=own.run, daemon=True).start()
     threading.Thread(target=watch_subnets, daemon=True).start()
     threading.Thread(target=watch_uid, args=(looked,), daemon=True).start()
+    for c in list(unshown):
+        threading.Thread(target=watch_finality, args=(c,), daemon=True).start()
     while True:
         time.sleep(0.3)
         try:
@@ -1303,7 +1442,12 @@ def serve_orders() -> None:
     stock.sweep({o["id"]: made_ours(o) for o in r["orders"] if o["status"] == "open" or ours(o) and o["status"] not in DONE})
     stock.lapse(AWARD_S)
     for o in r["orders"]:
-        if o["status"] == "open" and o["id"] not in quoted and UID is not None:
+        why = not_shown(o) if o["status"] == "open" and o["id"] not in quoted else None
+        if why:
+            if o["id"] not in unquoted:  # it is quoted after all if that ends within the gateway's quote window
+                unquoted.add(o["id"])
+                log(NAME, f"not quoting {o['kind']} {o['id']}: {why}")
+        elif o["status"] == "open" and o["id"] not in quoted and UID is not None:
             quoted.add(o["id"])
             # each in its own thread: a quote reads the chain a few times, and on a public node
             # one slow quote must not hold the others past the quote window

@@ -94,6 +94,7 @@ BUMP = 1.25  # each time for this much more
 MAX_BUMP = 4.0  # but never over this many times the chain's price now: then it waits (a halted chain's price stays)
 CLOCK_SLACK_S = 600  # a deadline this much past the longest a trade asks for is still a trade's (clocks)
 BATCH = 100  # locks read in one batch request
+SMALL_SCAN = 1_000  # blocks of logs read at a time while no node gives more
 SAVE_S = 10  # the state is saved at most this often while running
 WATCH_S = 300  # balances and round times are checked this often
 ALERT_EVERY_S = 3_600  # one alert of a kind (a chain, a lock) at most this often
@@ -367,7 +368,14 @@ class Keeper:
         while cursor[chain] <= top:
             lo = cursor[chain]
             hi = min(top, lo + n - 1)
-            for lg in H._get_logs(chain, c, [], lo, hi):
+            try:
+                got = H._get_logs(chain, c, [], lo, hi)
+            except (RuntimeError, OSError, ValueError):
+                if hi - lo < SMALL_SCAN:
+                    raise
+                n = SMALL_SCAN  # the nodes that take long ranges may be out: as much as a small one gives (H.LOG_PIECES)
+                continue
+            for lg in got:
                 self._read(chain, lg)
             cursor[chain] = hi + 1
 
@@ -433,10 +441,8 @@ class Keeper:
 
     def _floor_usd6(self) -> int:
         """Half the least order on any chain, in millionths of a dollar: a lock worth less is no trade."""
-        least = H.CONFIG.get("gateway", {}).get("min_usd", 1)
-        cs = list(self.dep["chains"])
-        v = min([H.min_usd(c, least, kind) for c in cs for kind in ("pay_in", "cash_out")] or [least])
-        return int(v * 10**6) // 2
+        default = H.CONFIG.get("gateway", {}).get("min_usd", 1)
+        return int(min(v for c in (self.dep["chains"] or [""]) for by in H.min_usds(c, default).values() for v in by.values()) * 10**6) // 2
 
     def _allowed(self, chain: str, f: dict) -> bool:
         """The fallback rule: a listed coin, worth at least half the least order, with a deadline no further
@@ -532,8 +538,8 @@ class Keeper:
                     not any(e[0] == h for e in self.expect.values()):  # listed, not seen in the logs yet
                 return True
             blk = (self.info.get(k) or {}).get("block")
-        got = (H.revealed_secrets(self.dep, b32(lid), blk) if chain == "bittensor"
-               else H.claimed_secrets(self.dep, b32(lid), chain, blk))
+        got = (H.revealed_secrets(self.dep, b32(lid), blk, since=at) if chain == "bittensor"
+               else H.claimed_secrets(self.dep, b32(lid), chain, blk, since=at))
         if not got:
             self._say(f"learn {k}", f"{lid[:10]} on {chain} is settled but its secrets' log is not found yet: "
                                     "read again next round")

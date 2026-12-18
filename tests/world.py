@@ -175,7 +175,7 @@ class World:
                 sel("simMintGammaWithStake(uint16,uint64)"): "0x" + word(1) * 2 + word(10**10),
                 sel("balanceOf(address)"): "0x" + word(10**30), sel("decimals()"): "0x" + word(8), sel("latestRoundData()"): feed,
                 sel("isBlacklisted(address)"): zero, sel("isBlackListed(address)"): zero, sel("paused()"): zero,
-                sel("basisPointsRate()"): zero}
+                sel("basisPointsRate()"): zero, sel("locks(bytes32)"): "0x" + word(0) * 14}  # no such lock
 
     def _write(self) -> None:
         f = self.program / "config" / "mainnet.json"

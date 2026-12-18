@@ -38,7 +38,7 @@ MAX_SPREAD_BPS = 200  # the gateway takes no worse quote
 MIN_SPREAD_BPS = -200  # 2% more than the pool gives: below it is a slip of the hand, not a price
 LOOK_S = 30  # while it waits for the opening: how often the config is read again
 CHECK_S = 3600  # ... and the set-up checked again
-NODE_FIELDS = {"rpc", "rpc_fallbacks", "log_rpcs", "http", "log_chunk"}
+NODE_FIELDS = {"rpc", "rpc_fallbacks", "log_rpcs", "http", "log_chunk", "log_max", "no_logs"}
 BITTENSOR_FIELDS = {"rpc", "per_minute", "rpc_fallbacks", "log_chunk", "keeps_blocks"}
 
 
@@ -58,6 +58,10 @@ def _right(chain: str, field: str, value) -> None:
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 1 or field != "per_minute" and value != int(value):
             raise Problem(f"your nodes file: {chain}.{field} takes a number from 1 on")
         return
+    if field == "log_max":
+        if not isinstance(value, dict) or any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in value.values()):
+            raise Problem(f"your nodes file: {chain}.log_max takes the most blocks of logs a node gives at once: {{\"https://…\": 100}}")
+        value = list(value)
     if isinstance(value, list) == (field == "rpc") or not value:
         raise Problem(f"your nodes file: {chain}.{field} takes " + ("one address" if field == "rpc" else "a list of addresses: [\"https://…\"]"))
     for u in value if isinstance(value, list) else [value]:
@@ -84,7 +88,9 @@ def with_nodes(cfg: dict, nodes: dict) -> dict:
         for k, v in own.items():
             _right(chain, k, v)
         if chain != "bittensor":
-            cfg["chains"][chain].update(own)
+            c = cfg["chains"][chain]
+            limits = {"log_max": {**c.get("log_max", {}), **own.get("log_max", {})}, "no_logs": [*c.get("no_logs", ()), *own.get("no_logs", ())]}
+            c.update({**own, **limits})  # what is known of the public ones still holds
             continue
         own = dict(own)
         if "rpc" in own:  # the pacer in front of Bittensor's node asks this one
@@ -209,6 +215,8 @@ def run(a) -> int:
         if bps is not None and not MIN_SPREAD_BPS <= bps <= MAX_SPREAD_BPS:
             raise Problem(f"{what} is in hundredths of a percent, from {MIN_SPREAD_BPS} (2% more than the pool gives) to {MAX_SPREAD_BPS} "
                           f"(2% less), not {bps}")
+    if not 0 <= a.min_order_usd <= 1_000:
+        raise Problem(f"--min-order-usd is in USD, from 0 to 1,000, not {a.min_order_usd:g}")
     load(a.nodes)  # a nodes file that can't be used is said before the password is asked
     key = unlock(key_file(a.evm_key, a.keystore, a.wallet_path))
     say(f"the key {key.address} is unlocked")
@@ -227,6 +235,7 @@ def run(a) -> int:
     os.environ.update(env)
     sys.argv = ["miner.py run", "--name", NAME, "--spread-bps", str(a.spread_bps),
                 *(["--liquid-spread-bps", str(a.liquid_spread_bps)] if a.liquid_spread_bps is not None else []),
+                *(["--min-order-usd", str(a.min_order_usd)] if a.min_order_usd else []),
                 *(["--no-inventory"] if a.no_inventory else [])]
     import swap
     swap.use_key(key)
@@ -264,8 +273,12 @@ def main() -> int:
         if name == "run":
             p.add_argument("--spread-bps", type=int, required=True,
                            help="your margin on Gamma buys against the pool's price after the fee, in hundredths of a percent: "
-                                f"50 is 0.5%%; below 0 gives more than the pool; from {MIN_SPREAD_BPS} to {MAX_SPREAD_BPS}. The best quote wins the order")
+                                f"50 is 0.5%%; below 0 gives more than the pool; from {MIN_SPREAD_BPS} to {MAX_SPREAD_BPS}. The gas of the swap, "
+                                "and what a Gamma lock holds in reserve, come off the quote besides; on a small order they come "
+                                "first, and your margin shrinks. The best quote wins the order")
             p.add_argument("--liquid-spread-bps", type=int, help="the same on alpha and TAO buys, and on sales (default: --spread-bps)")
+            p.add_argument("--min-order-usd", type=float, default=0, metavar="USD",
+                           help="quote no order worth less (default: every order that can carry its gas)")
             p.add_argument("--no-inventory", action="store_true", help="deliver Gamma from TAO only, never from alpha you hold")
         if name == "trades":
             p.add_argument("--day", type=day, required=True, help="the UTC day of the swaps' outside locks, YYYY-MM-DD")

@@ -76,15 +76,23 @@ The program quotes an order only if the key holds all that filling it takes, gas
 - **To fill buys** (the customer pays coins, and gets TAO, alpha or Gamma): **TAO** worth all that the customer pays, up to 0.03 TAO more for gas on Bittensor, and gas on the customer's chain.
 - **To fill sales** (the customer sells TAO or alpha for coins): **the coin** the customer wants, on that chain, gas there, and a little TAO for gas on Bittensor. You get the TAO or alpha.
 
-The least that fills one order of the smallest size, with a 0.5% spread, at the prices of 17 December 2026 (TAO at 160 USD):
+The gateway's smallest orders, in USD:
 
-| Chain | Smallest order | To fill a buy | To fill a sale |
+| Chain | Buy Gamma | Buy alpha | Buy TAO | Sell alpha or TAO |
+|---|---|---|---|---|
+| Base, Arbitrum, BNB Chain | 100 | 60 | 20 | 20 |
+| Ethereum | 150 | 100 | 60 | 60 |
+| Tron | 100 | 60 | 40 | 150 |
+
+The least that fills one of them, at the prices of 17 December 2026 (TAO at 160 USD):
+
+| Chain | A buy of Gamma, alpha or TAO | A sale | Gas there, for each |
 |---|---|---|---|
-| Base | 10 USD | 0.09 TAO, 0.00003 ETH | 10 USDC, USDT or DAI, 0.00003 ETH, 0.005 TAO |
-| Arbitrum | 10 USD | 0.09 TAO, 0.0001 ETH | 10 USDC or USDT, 0.0001 ETH, 0.005 TAO |
-| BNB Chain | 10 USD | 0.09 TAO, 0.0002 BNB | 10 USDC or USDT, 0.0002 BNB, 0.005 TAO |
-| Ethereum | 25 USD | 0.19 TAO, 0.001 ETH | 25 USDC, USDT or DAI, 0.001 ETH, 0.005 TAO |
-| Tron | 40 USD for a buy, 150 USD for a sale | 0.26 TAO, 25 TRX | 150 USDT, 80 TRX, 0.005 TAO |
+| Base | 0.65, 0.40 or 0.13 TAO | 20 USDC, USDT or DAI, and 0.005 TAO | 0.00003 ETH |
+| Arbitrum | 0.65, 0.40 or 0.13 TAO | 20 USDC or USDT, and 0.005 TAO | 0.0001 ETH |
+| BNB Chain | 0.65, 0.40 or 0.13 TAO | 20 USDC or USDT, and 0.005 TAO | 0.0002 BNB |
+| Ethereum | 0.96, 0.65 or 0.38 TAO | 60 USDC, USDT or DAI, and 0.005 TAO | 0.001 ETH |
+| Tron | 0.65, 0.40 or 0.26 TAO | 150 USDT, and 0.005 TAO | 25 TRX for a buy, 80 TRX for a sale |
 
 Hold several times that. Each order's funds are tied up until it settles, usually within the hour, and for up to about 30 hours if the customer walks away. No order is over 1,000 USD. Gas prices move: the program sets aside gas at twice the current price.
 
@@ -111,7 +119,7 @@ In `transferStake` the last number is the amount: 1000000000 is 1 alpha. `<hotke
 uv run miner.py check --evm-key my-wallet/swap
 ```
 
-It prints your addresses, your miner UID, your balance on each chain, how many nodes answer, and whether the gateway is open. It asks for no password and sends nothing. Put right every line marked `to do`. A `note` only tells you something, for example that a chain without gas gets no quotes.
+It prints your addresses, your miner UID, your balance on each chain, how many nodes answer, how small an order may be to carry its gas now, and whether the gateway is open. It asks for no password and sends nothing. Put right every line marked `to do`. A `note` only tells you something, for example that a chain without gas gets no quotes.
 
 ## Run it
 
@@ -119,13 +127,29 @@ It prints your addresses, your miner UID, your balance on each chain, how many n
 uv run miner.py run --evm-key my-wallet/swap --spread-bps 50
 ```
 
-- **`--spread-bps`** is your margin against the pool's price after the fee, in hundredths of a percent: `50` is 0.5%. Below 0 you give more than the pool does. It goes from `-200` to `200`. The best quote wins the order, so a smaller spread wins more of them. It is for buys of Gamma; `--liquid-spread-bps` is for buys of TAO and alpha and for sales, the same as `--spread-bps` unless you set it.
-- **Gas is your cost, and the quote doesn't count it yet.** With TAO at 160 USD, one fill takes about this much gas on Bittensor: 1.00 USD for a buy of Gamma, 0.60 USD for a buy of alpha, 0.20 USD for a buy of TAO, 0.12 USD for a sale of alpha and 0.07 USD for a sale of TAO. Gas on the customer's chain comes on top. With a spread of 0.5% a small order brings less than that, above all one for Gamma. The update before swaps open makes the program count gas in its quotes.
-- **On Gamma your real margin is `--spread-bps` less 50.** The program locks 0.5% more than it promised, in case the pool moves, and the buyer gets that too. So at `50` a Gamma order earns you only the subnet's pay, and below `50` you pay the buyer. The same update counts this as well.
-- **Keep your spread well under 200.** A swap more than 2% worse than the pool scores nothing, and the pool's price is read when the customer locks, after your quote. If you quote close to 200 and the pool moves in between, you still have to fill the swap, for no pay.
+- **`--spread-bps`** is what you keep of an order against the pool's price after the fee, in hundredths of a percent: `50` is 0.5%. Below 0 you give more than the pool does. It goes from `-200` to `200`. The best quote wins the order, so a smaller spread wins more of them. It is for buys of Gamma; `--liquid-spread-bps` is for buys of TAO and alpha and for sales, the same as `--spread-bps` unless you set it.
+- **Gas comes off the quote, on top of your spread.** The program counts what a whole swap really uses on both chains, at the gas prices of now, and 5% more for transactions that fail or are sent twice. With TAO at 160 USD that is about 1.10 USD on Bittensor for a buy of Gamma (1.40 USD when it comes from alpha you hold), 0.70 USD for a buy of alpha, 0.20 USD for a buy of TAO, 0.14 USD for a sale of alpha and 0.08 USD for a sale of TAO. On the customer's chain it is 0.15 to 0.30 USD on Ethereum and about 0.02 USD or less on the others. On Tron the network cost pays for it. If gas gets dearer after your quote, you still fill the order.
+- **On Gamma your lock holds 0.5% more than the quote promises,** in case the pool moves, and the buyer gets that too. It comes off the promise, not out of your spread.
+- **The program keeps away from the 2% limit.** A swap more than 2% worse than the pool scores nothing, and the pool's price is read when the customer locks, after your quote. So no quote is worse than the pool by more than 1.5%, or by more than 1.9% on Gamma, where the buyer gets 0.5% back. That covers most moves of the first ten minutes, but not of the whole half hour that a customer has to lock. It also means that a spread over 150 (140 on Gamma) changes nothing.
+- **`--min-order-usd 50`** leaves orders under 50 USD to others. Without it the program quotes every order that can carry its gas.
 - **`--no-inventory`** delivers Gamma from TAO only, never from alpha you took in sales.
 
 The log says what it quotes, locks, claims and pays out. Run one copy only: a second one on the same machine stops, and a second one elsewhere with the same key would promise the same funds twice.
+
+### Small orders
+
+What is left between the pool's price and that limit is 1.5% of an order (1.4% on Gamma), for the gas and your spread together. The gas comes first. On a small order your spread shrinks, and an order that can't carry its gas gets no quote; the log says so: `25.00 USD of Gamma can't carry about 1.09 USD of gas`. On 17 December 2026 the limit was at these sizes, in USD:
+
+| | Buy Gamma | Buy alpha | Buy TAO | Sell alpha | Sell TAO |
+|---|---|---|---|---|---|
+| Base, Arbitrum, BNB Chain: a quote | 79 | 47 | 15 | 11 | 7 |
+| with a whole spread of 0.5% | 123 | 71 | 22 | 16 | 10 |
+| Ethereum: a quote | 97 to 109 | 63 to 76 | 31 to 43 | 29 to 43 | 25 to 39 |
+| Tron: a quote | 82 | 50 | 17 | 25 | 20 |
+
+The gateway's smallest orders ([Funds](#funds)) are larger than that, so all of them could be quoted. When gas gets much dearer, the smallest get no quote for a while.
+
+`miner.py check` prints the limit for every chain at the prices of now. A spread below 0 lets smaller orders through: you then pay part of their gas yourself.
 
 ### Run it as a service
 
@@ -178,18 +202,21 @@ sudo systemctl restart kokoah-swap-miner
 
 The program reads every chain through its nodes. `config/mainnet.json` names free public nodes for each chain, which is enough to start. They are shared and promise nothing, so a miner that wants to win orders should use its own.
 
-**Every number must come from two nodes.** The program takes a customer's lock, and every price in a quote, only when two nodes of that chain say the same. One node that lies or fails can't change a price. You don't have to set anything up for this: the config names three nodes for each chain, and two for Tron. If you name your own, keep at least two for each chain, from different companies. With only one left answering, the program doesn't quote there.
+**Every number must come from two nodes.** The program takes a customer's lock, and every price in a quote, only when two nodes of that chain say the same. One node that lies or fails can't change a price. You don't have to set anything up for this: the config names three or four nodes for each chain, and two for Tron. If you name your own, keep at least three for each chain, from different companies: then one can be out. With only one left answering, the program doesn't quote there.
+
+**It quotes only where it could lock.** You may lock only once two nodes show that the customer's lock is final. So the program looks every minute, on every chain, whether two nodes could show that now, and quotes no order with a lock on a chain where they can't. Its log says which chain and why, and it starts again by itself.
 
 The gateway waits 15 seconds for quotes. What your nodes must allow:
 
 | What | Bittensor | Each other chain |
 |---|---|---|
-| While it waits for orders | about 25 requests a minute | about 20 requests a minute |
-| A quote | 2 or 3 requests, with 3 to 9 calls in each, and one request to a second node | 1 request with about 10 calls, and one call to each of two nodes |
+| While it waits for orders | about 30 requests a minute | about 25 requests a minute |
+| A quote | 2 or 3 requests, with 3 to 10 calls in each, and one request to a second node | 1 request with about 10 calls, one request to each of two nodes, and every half minute two calls to each node for the gas price |
 
 One request a second to Bittensor is enough, also for three orders at once. A node that counts each call of a batch must allow about 10 a second for a moment.
 
-- **Log reads:** besides ordinary calls, at least two nodes of each chain must serve `eth_getLogs` over ranges of `log_chunk` blocks: 5,000 on Base and Arbitrum, 2,000 on Ethereum, 1,000 on Tron, and 500 on BNB Chain and Bittensor. Many free plans don't.
+- **Log reads:** besides ordinary calls, at least two nodes of each chain must serve `eth_getLogs` over ranges of `log_chunk` blocks: 5,000 on Base and Arbitrum, 2,000 on Ethereum, 1,000 on Tron, and 500 on BNB Chain and Bittensor. Many free plans don't. A third node may give fewer: name it and the most blocks it gives in `log_max`, and a node that gives no logs in `no_logs`. For the public nodes the config has both.
+- **Tron:** only two free nodes serve all that a trade needs, so while one is out the program quotes no Tron orders. One of them, TronGrid, takes about one call a second without a key. If you want Tron orders, get a free key there, or name a node of your own.
 - **Bittensor:** the program keeps to 60 requests a minute to the main node. The others must be archive nodes: they are asked for older blocks.
 
 To use your own nodes, write `/etc/kokoah-swap-miner/nodes.json`. Name only what you change:
@@ -197,7 +224,8 @@ To use your own nodes, write `/etc/kokoah-swap-miner/nodes.json`. Name only what
 ```json
 {
   "bittensor": {"rpc": "https://your-bittensor-node", "per_minute": 600},
-  "base": {"rpc": "https://your-base-node", "rpc_fallbacks": ["https://base-rpc.publicnode.com", "https://mainnet.base.org"]}
+  "base": {"rpc": "https://your-base-node", "rpc_fallbacks": ["https://base-rpc.publicnode.com", "https://base.api.pocket.network", "https://base.drpc.org"]},
+  "ethereum": {"rpc": "https://your-ethereum-node", "log_max": {"https://your-ethereum-node": 500}}
 }
 ```
 
@@ -206,7 +234,7 @@ To use your own nodes, write `/etc/kokoah-swap-miner/nodes.json`. Name only what
 ```json
 {
   "rpc_keys": {"https://base.example.com/v2/{key}": {"file": "base-node.key"}},
-  "base": {"rpc": "https://base.example.com/v2/{key}", "rpc_fallbacks": ["https://base-rpc.publicnode.com", "https://mainnet.base.org"]}
+  "base": {"rpc": "https://base.example.com/v2/{key}", "rpc_fallbacks": ["https://base-rpc.publicnode.com", "https://base.api.pocket.network", "https://base.drpc.org"]}
 }
 ```
 
@@ -236,8 +264,8 @@ The program fills only what its own quote says: it checks every award against th
 | Who | What it can still do |
 |---|---|
 | **A dishonest gateway** | Give you no orders, or strikes. Set your stock aside with orders nobody fills, for up to a minute and a half each. Hold back a customer's secret after you lock: your lock comes back after its deadline, up to about 30 hours later, and you have paid the gas. |
-| **A dishonest customer** | Walk away after you lock, with the same cost, until it has 3 strikes in an hour. Lock only if the price moves its way within the half hour it has. Make its signed lock fail, for the gas. Push the pool up between your quote and your lock: the trade can then cost you your spread and up to 0.75% more. |
-| **One lying or broken node** | Stop your quotes. Make a fill late, which can be a strike. Make a transaction fail, for its gas. Make a Gamma lock hold up to all that the buyer pays: your spread and the fee more than it needs. Make you buy the alpha of an order and not lock it: you keep the alpha. While another node is down, make you pay the highest gas price the program ever signs: 100 gwei on Ethereum, 50 gwei on Base, Arbitrum and BNB Chain. The dearest transaction of an ordinary trade, a buyer's signed lock (about 250,000 gas), then costs about 0.025 ETH on Ethereum, 0.0125 ETH on Base or Arbitrum, and 0.0125 BNB on BNB Chain. A customer whose address has code can make one take up to 500,000 gas, 1,500,000 on Arbitrum: at most 0.05 ETH on Ethereum, 0.025 ETH on Base, 0.075 ETH on Arbitrum and 0.025 BNB on BNB Chain. After Ethereum's Glamsterdam upgrade an ordinary signed lock takes about four times as much, and one with such a customer's code up to 1,400,000 gas: at most 0.14 ETH. |
+| **A dishonest customer** | Walk away after you lock, with the same cost, until it has 3 strikes in an hour. Lock only if the price moves its way within the half hour it has. Make its signed lock fail, for the gas. Push the pool up between your quote and your lock: the trade can then cost you your spread, the gas you counted and up to 0.75% more. |
+| **One lying or broken node** | Stop your quotes. Make a fill late, which can be a strike. Make a transaction fail, for its gas. Make a Gamma lock hold up to all that the buyer pays: your spread, the gas you counted and the fee more than it needs. Make you buy the alpha of an order and not lock it: you keep the alpha. While another node is down, make you pay the highest gas price the program ever signs: 100 gwei on Ethereum, 50 gwei on Base, Arbitrum and BNB Chain. The dearest transaction of an ordinary trade, a buyer's signed lock (about 250,000 gas), then costs about 0.025 ETH on Ethereum, 0.0125 ETH on Base or Arbitrum, and 0.0125 BNB on BNB Chain. A customer whose address has code can make one take up to 500,000 gas, 1,500,000 on Arbitrum: at most 0.05 ETH on Ethereum, 0.025 ETH on Base, 0.075 ETH on Arbitrum and 0.025 BNB on BNB Chain. After Ethereum's Glamsterdam upgrade an ordinary signed lock takes about four times as much, and one with such a customer's code up to 1,400,000 gas: at most 0.14 ETH. |
 | **Two lying nodes of one chain** | Anything. Take them from different companies. |
 
 You run this program at your own risk: see the [license](LICENSE).
@@ -262,7 +290,9 @@ It compares the code on each chain with the code built here, byte for byte, and 
 | The service ends with `status=243/CREDENTIALS` | `/etc/kokoah-swap-miner/evm-key` or `evm-key-password.cred` is missing, or was encrypted on another machine. |
 | `no miner UID on subnet 39 belongs to this key` | [Register](#register) one from this key. If it had one, it lost its seat and needs a new one. |
 | `not quoting …: too little … that is not promised to its other orders` | It needs more of that coin to take more orders at once. |
+| `not quoting …: … USD of … can't carry about … USD of gas` | Nothing is wrong: the order is too small for the gas prices of now. |
 | `not quoting …: no two nodes give the same numbers for it` | A node of that chain is slow, behind or wrong. If you see it often, use better nodes, or name a third one. |
+| `not quoting orders with a lock on …: two nodes can't show it` | Too few nodes of that chain answer, or give logs. It starts again by itself. If you see it often, name a node of your own (see [Nodes](#nodes)). |
 | `can't read its chain id from its node` | A chain's node doesn't answer. The program needs all six chains at its start; the service tries again every 30 seconds. |
 | `another program is on 127.0.0.1:38940` | Another copy is running on this machine. |
 
