@@ -100,6 +100,7 @@
       "rpc": "https://bsc-rpc.publicnode.com",
       "rpc_fallbacks": [
         "https://bsc.api.pocket.network",
+        "https://public-bsc-mainnet.fastnode.io",
         "https://bsc-dataseed.bnbchain.org",
         "https://rpc-bsc.48.club"
       ],

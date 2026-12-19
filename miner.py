@@ -2,7 +2,7 @@
 
   uv run miner.py check  --evm-key my-wallet/swap                     is everything ready? Reads only, asks no password
   uv run miner.py run    --evm-key my-wallet/swap --spread-bps 50     quotes orders and fills those it wins
-  uv run miner.py trades --evm-key my-wallet/swap --day 2026-12-21    the swaps it settled on a UTC day, as JSON rows
+  uv run miner.py trades --evm-key my-wallet/swap --day YYYY-MM-DD    the swaps it settled on a UTC day, as JSON rows
 
 --evm-key names the key as btcli does (WALLET/NAME: ~/.bittensor/wallets/WALLET/evmkeys/NAME); --keystore FILE names its
 file instead. `run` asks for the key's password, and keeps the unlocked key in memory only.
